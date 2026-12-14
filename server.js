@@ -1,0 +1,373 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { URL } = require('url');
+
+// Load simple .env if present (zero external dependencies)
+const envPath = path.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+    if (key && !(key in process.env)) process.env[key] = val;
+  }
+}
+
+const PORT = Number(process.env.PORT || 3456);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8'
+};
+
+// In-memory session store for optional Google Drive & Strava OAuth
+const sessions = new Map();
+
+function parseCookies(req) {
+  const list = {};
+  const header = req.headers.cookie;
+  if (!header) return list;
+  header.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx > -1) {
+      const k = part.slice(0, idx).trim();
+      const v = decodeURIComponent(part.slice(idx + 1).trim());
+      list[k] = v;
+    }
+  });
+  return list;
+}
+
+function getOrCreateSession(req, res) {
+  const cookies = parseCookies(req);
+  let sid = cookies.tycvic_sid;
+  if (!sid || !sessions.has(sid)) {
+    sid = crypto.randomBytes(24).toString('hex');
+    sessions.set(sid, { google: null, strava: null });
+    res.setHeader('Set-Cookie', `tycvic_sid=${sid}; HttpOnly; SameSite=Lax; Path=/`);
+  }
+  return { sid, session: sessions.get(sid) };
+}
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > 10 * 1024 * 1024) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+function isGoogleConfigured() {
+  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+}
+
+function isStravaConfigured() {
+  return Boolean(process.env.STRAVA_CLIENT_ID && process.env.STRAVA_CLIENT_SECRET);
+}
+
+async function ensureDriveFolder(accessToken) {
+  const q = encodeURIComponent("name='TyCvic' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  const listData = await listRes.json();
+  if (listData.files && listData.files.length > 0) return listData.files[0].id;
+
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      name: 'TyCvic',
+      mimeType: 'application/vnd.google-apps.folder'
+    })
+  });
+  const created = await createRes.json();
+  return created.id;
+}
+
+async function handleApi(req, res, urlObj) {
+  const pathname = urlObj.pathname;
+  const { session } = getOrCreateSession(req, res);
+
+  if (pathname === '/api/config' && req.method === 'GET') {
+    return sendJson(res, 200, {
+      googleConfigured: isGoogleConfigured(),
+      stravaConfigured: isStravaConfigured(),
+      googleConnected: Boolean(session.google?.access_token),
+      googleUser: session.google?.user || null,
+      stravaConnected: Boolean(session.strava?.access_token),
+      stravaAthlete: session.strava?.athlete || null
+    });
+  }
+
+  // Google OAuth Start
+  if (pathname === '/auth/google' && req.method === 'GET') {
+    if (!isGoogleConfigured()) {
+      res.writeHead(302, { Location: '/?notice=google_not_configured' });
+      return res.end();
+    }
+    const redirectUri = process.env.GOOGLE_REDIRECT_URI || `http://localhost:${PORT}/auth/google/callback`;
+    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authUrl.searchParams.set('client_id', process.env.GOOGLE_CLIENT_ID);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('scope', 'openid email profile https://www.googleapis.com/auth/drive.file');
+    authUrl.searchParams.set('access_type', 'offline');
+    authUrl.searchParams.set('prompt', 'consent');
+    res.writeHead(302, { Location: authUrl.toString() });
+    return res.end();
+  }
+
+  // Google OAuth Callback
+  if (pathname === '/auth/google/callback' && req.method === 'GET') {
+    const code = urlObj.searchParams.get('code');
+    if (!code || !isGoogleConfigured()) {
+      res.writeHead(302, { Location: '/?notice=google_auth_failed' });
+      return res.end();
+    }
+    try {
+      const redirectUri = process.env.GOOGLE_REDIRECT_URI || `http://localhost:${PORT}/auth/google/callback`;
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: process.env.GOOGLE_CLIENT_ID,
+          client_secret: process.env.GOOGLE_CLIENT_SECRET,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code'
+        })
+      });
+      const tokens = await tokenRes.json();
+      const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${tokens.access_token}` }
+      });
+      const user = await userRes.json();
+      session.google = {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        user: { name: user.name, email: user.email, picture: user.picture }
+      };
+      res.writeHead(302, { Location: '/?notice=google_connected' });
+      return res.end();
+    } catch (err) {
+      res.writeHead(302, { Location: '/?notice=google_auth_failed' });
+      return res.end();
+    }
+  }
+
+  // Google Drive Read/Write Sync (TyCvic/workouts.json)
+  if (pathname === '/api/drive/sync' && req.method === 'GET') {
+    if (!session.google?.access_token) return sendJson(res, 401, { error: 'Not authenticated' });
+    try {
+      const folderId = await ensureDriveFolder(session.google.access_token);
+      const q = encodeURIComponent(`name='workouts.json' and '${folderId}' in parents and trashed=false`);
+      const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,modifiedTime)`, {
+        headers: { Authorization: `Bearer ${session.google.access_token}` }
+      });
+      const listData = await listRes.json();
+      if (!listData.files || !listData.files.length) {
+        return sendJson(res, 200, { found: false, data: null });
+      }
+      const fileId = listData.files[0].id;
+      const dlRes = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
+        headers: { Authorization: `Bearer ${session.google.access_token}` }
+      });
+      const jsonData = await dlRes.json();
+      return sendJson(res, 200, { found: true, modifiedTime: listData.files[0].modifiedTime, data: jsonData });
+    } catch (err) {
+      return sendJson(res, 500, { error: 'Drive sync read failed' });
+    }
+  }
+
+  if (pathname === '/api/drive/sync' && req.method === 'POST') {
+    if (!session.google?.access_token) return sendJson(res, 401, { error: 'Not authenticated' });
+    try {
+      const bodyStr = await readBody(req);
+      const folderId = await ensureDriveFolder(session.google.access_token);
+      const q = encodeURIComponent(`name='workouts.json' and '${folderId}' in parents and trashed=false`);
+      const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`, {
+        headers: { Authorization: `Bearer ${session.google.access_token}` }
+      });
+      const listData = await listRes.json();
+      if (listData.files && listData.files.length) {
+        const fileId = listData.files[0].id;
+        await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${session.google.access_token}`,
+            'Content-Type': 'application/json'
+          },
+          body: bodyStr
+        });
+      } else {
+        const boundary = '-------tycvic314159';
+        const metadata = JSON.stringify({ name: 'workouts.json', parents: [folderId] });
+        const multipart =
+          `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+          `--${boundary}\r\nContent-Type: application/json\r\n\r\n${bodyStr}\r\n--${boundary}--`;
+        await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${session.google.access_token}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`
+          },
+          body: multipart
+        });
+      }
+      return sendJson(res, 200, { ok: true, syncedAt: new Date().toISOString() });
+    } catch (err) {
+      return sendJson(res, 500, { error: 'Drive sync write failed' });
+    }
+  }
+
+  // Strava OAuth (Garmin / Xiaomi bridge)
+  if (pathname === '/auth/strava' && req.method === 'GET') {
+    if (!isStravaConfigured()) {
+      res.writeHead(302, { Location: '/?notice=strava_not_configured' });
+      return res.end();
+    }
+    const redirectUri = process.env.STRAVA_REDIRECT_URI || `http://localhost:${PORT}/auth/strava/callback`;
+    const authUrl = new URL('https://www.strava.com/oauth/authorize');
+    authUrl.searchParams.set('client_id', process.env.STRAVA_CLIENT_ID);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('scope', 'activity:read_all');
+    res.writeHead(302, { Location: authUrl.toString() });
+    return res.end();
+  }
+
+  if (pathname === '/auth/strava/callback' && req.method === 'GET') {
+    const code = urlObj.searchParams.get('code');
+    if (!code || !isStravaConfigured()) {
+      res.writeHead(302, { Location: '/?notice=strava_auth_failed' });
+      return res.end();
+    }
+    try {
+      const tokenRes = await fetch('https://www.strava.com/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: process.env.STRAVA_CLIENT_ID,
+          client_secret: process.env.STRAVA_CLIENT_SECRET,
+          code,
+          grant_type: 'authorization_code'
+        })
+      });
+      const data = await tokenRes.json();
+      session.strava = {
+        access_token: data.access_token,
+        refresh_token: data.refresh_token,
+        athlete: data.athlete ? `${data.athlete.firstname || ''} ${data.athlete.lastname || ''}`.trim() : 'Strava'
+      };
+      res.writeHead(302, { Location: '/?notice=strava_connected' });
+      return res.end();
+    } catch (err) {
+      res.writeHead(302, { Location: '/?notice=strava_auth_failed' });
+      return res.end();
+    }
+  }
+
+  if (pathname === '/api/strava/activities' && req.method === 'GET') {
+    if (!session.strava?.access_token) return sendJson(res, 401, { error: 'Strava not connected' });
+    try {
+      const actRes = await fetch('https://www.strava.com/api/v3/athlete/activities?per_page=30', {
+        headers: { Authorization: `Bearer ${session.strava.access_token}` }
+      });
+      const items = await actRes.json();
+      const mapped = (Array.isArray(items) ? items : []).map((a) => ({
+        externalId: `strava_${a.id}`,
+        source: 'strava',
+        title: a.name,
+        sportType: a.sport_type || a.type || 'Workout',
+        startedAt: a.start_date,
+        durationMin: Math.round((a.moving_time || a.elapsed_time || 0) / 60),
+        calories: a.calories ? Math.round(a.calories) : Math.round(((a.moving_time || 0) / 60) * 6.5),
+        avgHr: a.average_heartrate ? Math.round(a.average_heartrate) : null,
+        maxHr: a.max_heartrate ? Math.round(a.max_heartrate) : null
+      }));
+      return sendJson(res, 200, { activities: mapped });
+    } catch (err) {
+      return sendJson(res, 500, { error: 'Failed to load Strava activities' });
+    }
+  }
+
+  if (pathname === '/auth/logout' && req.method === 'POST') {
+    session.google = null;
+    session.strava = null;
+    return sendJson(res, 200, { ok: true });
+  }
+
+  return sendJson(res, 404, { error: 'Not found' });
+}
+
+function serveStatic(req, res, urlObj) {
+  let reqPath = decodeURIComponent(urlObj.pathname);
+  if (reqPath === '/') reqPath = '/index.html';
+  const safePath = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, '');
+  let filePath = path.join(PUBLIC_DIR, safePath);
+
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    return res.end('Forbidden');
+  }
+
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(PUBLIC_DIR, 'index.html');
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-cache, no-store, must-revalidate'
+  });
+  fs.createReadStream(filePath).pipe(res);
+}
+
+const server = http.createServer((req, res) => {
+  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (urlObj.pathname.startsWith('/api/') || urlObj.pathname.startsWith('/auth/')) {
+    handleApi(req, res, urlObj);
+  } else {
+    serveStatic(req, res, urlObj);
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`TyCvič beží na http://localhost:${PORT}`);
+});
