@@ -1,8 +1,8 @@
-// Offline-first IndexedDB + localStorage Store, Demo Mode & Watch Smart-Merge Engine
+// Offline-first IndexedDB + localStorage Store, Demo Mode (using real 873-exercise IDs) & Watch Smart-Merge Engine
 window.TYCVIC_STORE = (() => {
   const DB_NAME = 'tycvic_db';
   const STORE_NAME = 'state';
-  const LS_KEY = 'tycvic_state_v1';
+  const LS_KEY = 'tycvic_state_v2';
 
   const DEFAULT_PROFILE = {
     name: '',
@@ -10,13 +10,15 @@ window.TYCVIC_STORE = (() => {
     onboarded: false,
     autonomy: 'full', // 'full' | 'hybrid' | 'custom'
     weeklyGoal: 3,
-    targetDuration: 50, // 45-55 min default
-    homeEquipment: ['mat', 'bodyweight', 'dumbbells', 'bands', 'ab_wheel'],
+    weeklyGoalAuto: false,
+    targetDuration: 50,
+    durationAuto: false,
+    homeEquipment: ['mat', 'dumbbells', 'bands', 'ab_wheel'],
     customHomeEquipment: [],
     homeDumbbellMax: 12,
     gymEnabled: true,
-    gymEquipment: ['gym_machines', 'cables', 'dumbbells', 'bodyweight'],
-    gymCardio: true,
+    gymEquipment: ['gym_machines', 'cables', 'dumbbells'],
+    gymCardioMachines: ['cardio_treadmill', 'cardio_stairs', 'cardio_rower', 'cardio_elliptical', 'cardio_bike'],
     includePilatesHome: true,
     preferNoJump: true
   };
@@ -24,7 +26,7 @@ window.TYCVIC_STORE = (() => {
   const DEFAULT_SETTINGS = {
     lang: 'sk',
     themeMode: 'dark', // 'auto' | 'dark' | 'light'
-    palette: 'forest', // 'forest' | 'ocean' | 'rose' | 'lavender' | 'terracotta'
+    palette: 'teal', // 'teal' | 'coral' | 'cobalt' | 'violet' | 'volt'
     audioMode: 'hybrid', // 'hybrid' | 'sounds' | 'mute'
     lastEnv: 'home',
     lastEnergy: 'normal'
@@ -32,11 +34,16 @@ window.TYCVIC_STORE = (() => {
 
   function createEmptyState() {
     return {
-      version: 1,
+      version: 2,
       updatedAt: new Date().toISOString(),
-      profile: { ...DEFAULT_PROFILE, homeEquipment: [...DEFAULT_PROFILE.homeEquipment], gymEquipment: [...DEFAULT_PROFILE.gymEquipment] },
+      profile: {
+        ...DEFAULT_PROFILE,
+        homeEquipment: [...DEFAULT_PROFILE.homeEquipment],
+        customHomeEquipment: [],
+        gymEquipment: [...DEFAULT_PROFILE.gymEquipment]
+      },
       settings: { ...DEFAULT_SETTINGS },
-      favorites: ['db_goblet_squat', 'db_rdl', 'pilates_dead_bug', 'ab_wheel_rollout'],
+      favorites: ['Goblet_Squat', 'Stiff-Legged_Dumbbell_Deadlift', 'Dead_Bug', 'Ab_Roller', 'Machine_Bench_Press'],
       hidden: [],
       customPlans: [],
       workouts: []
@@ -59,18 +66,54 @@ window.TYCVIC_STORE = (() => {
       onboarded: true,
       weeklyGoal: 3,
       targetDuration: 50,
-      homeEquipment: ['mat', 'bodyweight', 'dumbbells', 'bands', 'ab_wheel'],
+      homeEquipment: ['mat', 'dumbbells', 'bands', 'ab_wheel'],
+      customHomeEquipment: [],
       homeDumbbellMax: 20,
       gymEnabled: true,
-      gymEquipment: ['gym_machines', 'cables', 'dumbbells', 'bodyweight', 'cardio_machines'],
-      gymCardio: true,
+      gymEquipment: ['gym_machines', 'cables', 'dumbbells'],
+      gymCardioMachines: ['cardio_treadmill', 'cardio_stairs', 'cardio_rower', 'cardio_elliptical', 'cardio_bike'],
       includePilatesHome: true,
       preferNoJump: true
     };
     state.workouts = [
       {
+        id: 'demo_w_oct1',
+        title: { sk: 'Fitko: Celé telo — sila a spaľovanie', en: 'Gym: Full Body — Strength & Burn' },
+        env: 'gym',
+        energy: 'normal',
+        startedAt: daysAgoIso(52, 17, 15),
+        durationMin: 48,
+        calories: 345,
+        avgHr: 132,
+        maxHr: 161,
+        source: 'merged',
+        watchSource: 'Garmin',
+        muscles: ['glutes', 'legs', 'back'],
+        exercises: [
+          { id: 'Leg_Press', sets: [{ weight: 35, reps: 12 }, { weight: 35, reps: 12 }, { weight: 35, reps: 12 }], feel: 'easy' },
+          { id: 'Wide-Grip_Lat_Pulldown', sets: [{ weight: 20, reps: 12 }, { weight: 20, reps: 12 }, { weight: 20, reps: 12 }], feel: 'ok' }
+        ]
+      },
+      {
+        id: 'demo_w_nov1',
+        title: { sk: 'Doma: Pilates a posilňovanie stredu tela', en: 'Home: Pilates & Core Strength' },
+        env: 'home',
+        energy: 'normal',
+        startedAt: daysAgoIso(34, 18, 0),
+        durationMin: 46,
+        calories: 278,
+        avgHr: 122,
+        maxHr: 147,
+        source: 'tycvic',
+        muscles: ['core', 'glutes', 'back'],
+        exercises: [
+          { id: 'Ab_Roller', sets: [{ weight: 0, reps: 8 }, { weight: 0, reps: 8 }, { weight: 0, reps: 8 }], feel: 'ok' },
+          { id: 'Dead_Bug', sets: [{ weight: 0, reps: 12 }, { weight: 0, reps: 12 }, { weight: 0, reps: 12 }], feel: 'easy' }
+        ]
+      },
+      {
         id: 'demo_w1',
-        title: { sk: 'Fitko: Zadok, nohy & spaľovanie', en: 'Gym: Glutes, Legs & Burn' },
+        title: { sk: 'Fitko: Zadok, nohy a dynamika', en: 'Gym: Glutes, Legs & Dynamic Burn' },
         env: 'gym',
         energy: 'normal',
         startedAt: daysAgoIso(18, 17, 15),
@@ -82,14 +125,14 @@ window.TYCVIC_STORE = (() => {
         watchSource: 'Garmin',
         muscles: ['glutes', 'legs', 'core'],
         exercises: [
-          { id: 'gym_leg_press', sets: [{ weight: 40, reps: 12 }, { weight: 40, reps: 12 }, { weight: 40, reps: 12 }], feel: 'easy' },
-          { id: 'gym_hip_thrust', sets: [{ weight: 30, reps: 12 }, { weight: 30, reps: 12 }, { weight: 30, reps: 12 }], feel: 'easy' },
-          { id: 'db_rdl', sets: [{ weight: 8, reps: 12 }, { weight: 8, reps: 12 }, { weight: 8, reps: 12 }], feel: 'ok' }
+          { id: 'Leg_Press', sets: [{ weight: 40, reps: 12 }, { weight: 40, reps: 12 }, { weight: 40, reps: 12 }], feel: 'easy' },
+          { id: 'Barbell_Hip_Thrust', sets: [{ weight: 30, reps: 12 }, { weight: 30, reps: 12 }, { weight: 30, reps: 12 }], feel: 'easy' },
+          { id: 'Stiff-Legged_Dumbbell_Deadlift', sets: [{ weight: 8, reps: 12 }, { weight: 8, reps: 12 }, { weight: 8, reps: 12 }], feel: 'ok' }
         ]
       },
       {
         id: 'demo_w2',
-        title: { sk: 'Doma: Pilates & hlboký stred + vrch tela', en: 'Home: Pilates Core & Upper Tone' },
+        title: { sk: 'Doma: Chrbát, paže a stred tela', en: 'Home: Back, Arms & Core' },
         env: 'home',
         energy: 'normal',
         startedAt: daysAgoIso(15, 18, 0),
@@ -101,9 +144,9 @@ window.TYCVIC_STORE = (() => {
         watchSource: 'Garmin',
         muscles: ['core', 'back', 'shoulders', 'arms'],
         exercises: [
-          { id: 'db_one_arm_row', sets: [{ weight: 6, reps: 12 }, { weight: 6, reps: 12 }, { weight: 6, reps: 12 }], feel: 'easy' },
-          { id: 'ab_wheel_rollout', sets: [{ weight: 0, reps: 8 }, { weight: 0, reps: 8 }, { weight: 0, reps: 8 }], feel: 'ok' },
-          { id: 'pilates_dead_bug', sets: [{ weight: 0, reps: 12 }, { weight: 0, reps: 12 }, { weight: 0, reps: 12 }], feel: 'easy' }
+          { id: 'One-Arm_Dumbbell_Row', sets: [{ weight: 6, reps: 12 }, { weight: 6, reps: 12 }, { weight: 6, reps: 12 }], feel: 'easy' },
+          { id: 'Ab_Roller', sets: [{ weight: 0, reps: 9 }, { weight: 0, reps: 9 }, { weight: 0, reps: 9 }], feel: 'ok' },
+          { id: 'Dead_Bug', sets: [{ weight: 0, reps: 12 }, { weight: 0, reps: 12 }, { weight: 0, reps: 12 }], feel: 'easy' }
         ]
       },
       {
@@ -119,14 +162,14 @@ window.TYCVIC_STORE = (() => {
         source: 'tycvic',
         muscles: ['legs', 'glutes', 'shoulders', 'core'],
         exercises: [
-          { id: 'db_goblet_squat', sets: [{ weight: 8, reps: 12 }, { weight: 8, reps: 12 }, { weight: 8, reps: 12 }], feel: 'easy' },
-          { id: 'db_rdl', sets: [{ weight: 9, reps: 12 }, { weight: 9, reps: 12 }, { weight: 9, reps: 12 }], feel: 'ok' },
-          { id: 'db_arnold_press', sets: [{ weight: 5, reps: 12 }, { weight: 5, reps: 12 }, { weight: 5, reps: 12 }], feel: 'ok' }
+          { id: 'Goblet_Squat', sets: [{ weight: 8, reps: 12 }, { weight: 8, reps: 12 }, { weight: 8, reps: 12 }], feel: 'easy' },
+          { id: 'Stiff-Legged_Dumbbell_Deadlift', sets: [{ weight: 9, reps: 12 }, { weight: 9, reps: 12 }, { weight: 9, reps: 12 }], feel: 'ok' },
+          { id: 'Arnold_Dumbbell_Press', sets: [{ weight: 5, reps: 12 }, { weight: 5, reps: 12 }, { weight: 5, reps: 12 }], feel: 'ok' }
         ]
       },
       {
         id: 'demo_w4',
-        title: { sk: 'Fitko: Vrch tela, chrbát & kladky', en: 'Gym: Upper Body, Back & Cables' },
+        title: { sk: 'Fitko: Chrbát, hrudník a kladky', en: 'Gym: Back, Chest & Cables' },
         env: 'gym',
         energy: 'normal',
         startedAt: daysAgoIso(9, 17, 30),
@@ -138,17 +181,17 @@ window.TYCVIC_STORE = (() => {
         watchSource: 'Xiaomi',
         muscles: ['back', 'chest', 'arms', 'core'],
         exercises: [
-          { id: 'gym_lat_pulldown', sets: [{ weight: 25, reps: 12 }, { weight: 25, reps: 12 }, { weight: 25, reps: 12 }], feel: 'easy' },
-          { id: 'gym_seated_cable_row', sets: [{ weight: 25, reps: 12 }, { weight: 25, reps: 12 }, { weight: 25, reps: 12 }], feel: 'ok' },
-          { id: 'gym_chest_press', sets: [{ weight: 20, reps: 12 }, { weight: 20, reps: 12 }, { weight: 20, reps: 12 }], feel: 'ok' }
+          { id: 'Wide-Grip_Lat_Pulldown', sets: [{ weight: 25, reps: 12 }, { weight: 25, reps: 12 }, { weight: 25, reps: 12 }], feel: 'easy' },
+          { id: 'Seated_Cable_Rows', sets: [{ weight: 25, reps: 12 }, { weight: 25, reps: 12 }, { weight: 25, reps: 12 }], feel: 'ok' },
+          { id: 'Machine_Bench_Press', sets: [{ weight: 20, reps: 12 }, { weight: 20, reps: 12 }, { weight: 20, reps: 12 }], feel: 'ok' }
         ]
       },
       {
         id: 'demo_w5',
-        title: { sk: 'Fitko: Zadok, nohy & schody', en: 'Gym: Glutes, Legs & Stairs' },
+        title: { sk: 'Fitko: Zadok, nohy a schody', en: 'Gym: Glutes, Legs & Stairs' },
         env: 'gym',
         energy: 'full',
-        startedAt: daysAgoIso(6, 17, 0),
+        startedAt: daysAgoIso(5, 17, 0),
         durationMin: 54,
         calories: 418,
         avgHr: 142,
@@ -157,9 +200,9 @@ window.TYCVIC_STORE = (() => {
         watchSource: 'Garmin',
         muscles: ['glutes', 'legs', 'core'],
         exercises: [
-          { id: 'gym_leg_press', sets: [{ weight: 45, reps: 12 }, { weight: 45, reps: 12 }, { weight: 45, reps: 12 }], feel: 'ok' },
-          { id: 'gym_hip_thrust', sets: [{ weight: 35, reps: 12 }, { weight: 35, reps: 12 }, { weight: 35, reps: 12 }], feel: 'easy' },
-          { id: 'db_goblet_squat', sets: [{ weight: 10, reps: 12 }, { weight: 10, reps: 12 }, { weight: 10, reps: 12 }], feel: 'ok' }
+          { id: 'Leg_Press', sets: [{ weight: 45, reps: 12 }, { weight: 45, reps: 12 }, { weight: 45, reps: 12 }], feel: 'ok' },
+          { id: 'Barbell_Hip_Thrust', sets: [{ weight: 35, reps: 12 }, { weight: 35, reps: 12 }, { weight: 35, reps: 12 }], feel: 'easy' },
+          { id: 'Goblet_Squat', sets: [{ weight: 10, reps: 12 }, { weight: 10, reps: 12 }, { weight: 10, reps: 12 }], feel: 'ok' }
         ]
       },
       {
@@ -167,7 +210,7 @@ window.TYCVIC_STORE = (() => {
         title: { sk: 'Svižná prechádzka vonku', en: 'Brisk Outdoor Walk' },
         env: 'other',
         energy: 'gentle',
-        startedAt: daysAgoIso(4, 10, 20),
+        startedAt: daysAgoIso(3, 10, 20),
         durationMin: 42,
         calories: 230,
         avgHr: 114,
@@ -179,10 +222,10 @@ window.TYCVIC_STORE = (() => {
       },
       {
         id: 'demo_w7',
-        title: { sk: 'Doma: Pilates a chrbát', en: 'Home: Pilates-Strength & Back' },
+        title: { sk: 'Doma: Pilates a chrbát', en: 'Home: Pilates & Back' },
         env: 'home',
         energy: 'normal',
-        startedAt: daysAgoIso(2, 18, 10),
+        startedAt: daysAgoIso(1, 18, 10),
         durationMin: 49,
         calories: 315,
         avgHr: 127,
@@ -191,12 +234,13 @@ window.TYCVIC_STORE = (() => {
         watchSource: 'Garmin',
         muscles: ['back', 'core', 'shoulders', 'arms'],
         exercises: [
-          { id: 'db_one_arm_row', sets: [{ weight: 7.5, reps: 12 }, { weight: 7.5, reps: 12 }, { weight: 7.5, reps: 12 }], feel: 'ok' },
-          { id: 'ab_wheel_rollout', sets: [{ weight: 0, reps: 10 }, { weight: 0, reps: 10 }, { weight: 0, reps: 10 }], feel: 'easy' },
-          { id: 'db_floor_press', sets: [{ weight: 6, reps: 12 }, { weight: 6, reps: 12 }, { weight: 6, reps: 12 }], feel: 'ok' }
+          { id: 'One-Arm_Dumbbell_Row', sets: [{ weight: 7.5, reps: 12 }, { weight: 7.5, reps: 12 }, { weight: 7.5, reps: 12 }], feel: 'ok' },
+          { id: 'Ab_Roller', sets: [{ weight: 0, reps: 10 }, { weight: 0, reps: 10 }, { weight: 0, reps: 10 }], feel: 'easy' },
+          { id: 'Dumbbell_Floor_Press', sets: [{ weight: 6, reps: 12 }, { weight: 6, reps: 12 }, { weight: 6, reps: 12 }], feel: 'ok' }
         ]
       }
     ];
+    state.workouts.sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
     return state;
   }
 
@@ -209,9 +253,7 @@ window.TYCVIC_STORE = (() => {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME);
-        }
+        if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -227,9 +269,7 @@ window.TYCVIC_STORE = (() => {
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => reject(req.error);
       });
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   }
 
   async function idbSet(key, val) {
@@ -241,19 +281,20 @@ window.TYCVIC_STORE = (() => {
         req.onsuccess = () => resolve(true);
         req.onerror = () => reject(req.error);
       });
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
 
   function mergeWithDefaults(raw) {
     const base = createEmptyState();
     if (!raw || typeof raw !== 'object') return base;
+    const validPalettes = ['teal', 'coral', 'cobalt', 'violet', 'volt'];
+    const mergedSettings = { ...base.settings, ...(raw.settings || {}) };
+    if (!validPalettes.includes(mergedSettings.palette)) mergedSettings.palette = 'teal';
     return {
       ...base,
       ...raw,
       profile: { ...base.profile, ...(raw.profile || {}) },
-      settings: { ...base.settings, ...(raw.settings || {}) },
+      settings: mergedSettings,
       favorites: Array.isArray(raw.favorites) ? raw.favorites : base.favorites,
       hidden: Array.isArray(raw.hidden) ? raw.hidden : [],
       customPlans: Array.isArray(raw.customPlans) ? raw.customPlans : [],
@@ -263,7 +304,7 @@ window.TYCVIC_STORE = (() => {
 
   async function load() {
     if (isDemo && memoryState) return memoryState;
-    let saved = await idbGet('main');
+    let saved = await idbGet('main_v2');
     if (!saved) {
       try {
         const ls = localStorage.getItem(LS_KEY);
@@ -278,10 +319,8 @@ window.TYCVIC_STORE = (() => {
     state.updatedAt = new Date().toISOString();
     memoryState = state;
     if (isDemo) return;
-    try {
-      localStorage.setItem(LS_KEY, JSON.stringify(state));
-    } catch {}
-    await idbSet('main', state);
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch {}
+    await idbSet('main_v2', state);
   }
 
   function enterDemo() {
@@ -296,22 +335,22 @@ window.TYCVIC_STORE = (() => {
     return await load();
   }
 
-  function getIsDemo() {
-    return isDemo;
+  async function logoutLocal() {
+    isDemo = false;
+    try { localStorage.removeItem(LS_KEY); } catch {}
+    await idbSet('main_v2', null);
+    memoryState = createEmptyState();
+    return memoryState;
   }
 
-  // Smart Merge for watch sessions (Garmin / Xiaomi / Strava / TCX / GPX):
-  // If a watch session starts within +-2.5 hours of an existing TyCvič workout,
-  // merge HR, calories, exact duration, and watchSource into that single workout (zero duplicates!).
+  function getIsDemo() { return isDemo; }
+
   function smartMergeWatchSession(state, watchItem) {
     const targetTime = new Date(watchItem.startedAt).getTime();
     if (Number.isNaN(targetTime)) return { merged: false, added: false };
-
-    // Prevent exact duplicate externalId
     if (watchItem.externalId && state.workouts.some((w) => w.externalId === watchItem.externalId)) {
       return { merged: false, added: false, duplicate: true };
     }
-
     const TWO_HALF_HOURS = 2.5 * 60 * 60 * 1000;
     const match = state.workouts.find((w) => {
       const wt = new Date(w.startedAt).getTime();
@@ -322,9 +361,7 @@ window.TYCVIC_STORE = (() => {
       match.calories = watchItem.calories || match.calories;
       match.avgHr = watchItem.avgHr || match.avgHr;
       match.maxHr = watchItem.maxHr || match.maxHr;
-      if (watchItem.durationMin && watchItem.durationMin > 5) {
-        match.durationMin = watchItem.durationMin;
-      }
+      if (watchItem.durationMin && watchItem.durationMin > 5) match.durationMin = watchItem.durationMin;
       match.source = 'merged';
       match.watchSource = watchItem.watchSource || watchItem.source || 'Watch';
       if (watchItem.externalId) match.externalId = watchItem.externalId;
@@ -352,7 +389,6 @@ window.TYCVIC_STORE = (() => {
     return { merged: false, added: true, workout: newEntry };
   }
 
-  // Parse TCX / GPX / JSON watch files client-side (100% offline!)
   function parseWatchFile(filename, text) {
     const lower = filename.toLowerCase();
     if (lower.endsWith('.json')) {
@@ -369,42 +405,27 @@ window.TYCVIC_STORE = (() => {
         watchSource: item.watchSource || 'Watch JSON'
       }));
     }
-
     const parser = new DOMParser();
     const doc = parser.parseFromString(text, 'application/xml');
-
     if (lower.endsWith('.tcx')) {
-      const activities = Array.from(doc.getElementsByTagName('Activity'));
-      return activities.map((act, idx) => {
+      return Array.from(doc.getElementsByTagName('Activity')).map((act, idx) => {
         const sport = act.getAttribute('Sport') || 'Workout';
         const idNode = act.getElementsByTagName('Id')[0];
         const startedAt = idNode ? idNode.textContent.trim() : new Date().toISOString();
-        const laps = Array.from(act.getElementsByTagName('Lap'));
-        let totalSec = 0;
-        let totalCal = 0;
-        let hrSum = 0;
-        let hrCount = 0;
-        let maxHr = 0;
-        laps.forEach((lap) => {
+        let totalSec = 0; let totalCal = 0; let hrSum = 0; let hrCount = 0; let maxHr = 0;
+        Array.from(act.getElementsByTagName('Lap')).forEach((lap) => {
           const t = lap.getElementsByTagName('TotalTimeSeconds')[0];
           const c = lap.getElementsByTagName('Calories')[0];
           if (t) totalSec += parseFloat(t.textContent) || 0;
           if (c) totalCal += parseFloat(c.textContent) || 0;
         });
-        const hrNodes = Array.from(act.getElementsByTagName('HeartRateBpm'));
-        hrNodes.forEach((h) => {
+        Array.from(act.getElementsByTagName('HeartRateBpm')).forEach((h) => {
           const v = h.getElementsByTagName('Value')[0];
           const num = v ? parseFloat(v.textContent) : NaN;
-          if (!Number.isNaN(num) && num > 30) {
-            hrSum += num;
-            hrCount++;
-            if (num > maxHr) maxHr = num;
-          }
+          if (!Number.isNaN(num) && num > 30) { hrSum += num; hrCount++; if (num > maxHr) maxHr = num; }
         });
         return {
-          externalId: `tcx_${startedAt}_${idx}`,
-          title: sport,
-          startedAt,
+          externalId: `tcx_${startedAt}_${idx}`, title: sport, startedAt,
           durationMin: Math.max(1, Math.round(totalSec / 60)),
           calories: Math.round(totalCal || (totalSec / 60) * 6.5),
           avgHr: hrCount ? Math.round(hrSum / hrCount) : null,
@@ -413,38 +434,19 @@ window.TYCVIC_STORE = (() => {
         };
       });
     }
-
     if (lower.endsWith('.gpx')) {
       const nameNode = doc.getElementsByTagName('name')[0];
       const times = Array.from(doc.getElementsByTagName('time')).map((n) => new Date(n.textContent.trim()).getTime()).filter((n) => !Number.isNaN(n));
       const startTs = times.length ? Math.min(...times) : Date.now();
       const endTs = times.length ? Math.max(...times) : startTs + 30 * 60000;
       const durationMin = Math.max(1, Math.round((endTs - startTs) / 60000));
-      return [{
-        externalId: `gpx_${startTs}`,
-        title: nameNode ? nameNode.textContent.trim() : 'GPX Activity',
-        startedAt: new Date(startTs).toISOString(),
-        durationMin,
-        calories: Math.round(durationMin * 6.2),
-        avgHr: null,
-        maxHr: null,
-        watchSource: 'GPX'
-      }];
+      return [{ externalId: `gpx_${startTs}`, title: nameNode ? nameNode.textContent.trim() : 'GPX Activity', startedAt: new Date(startTs).toISOString(), durationMin, calories: Math.round(durationMin * 6.2), avgHr: null, maxHr: null, watchSource: 'GPX' }];
     }
-
     throw new Error('Unsupported format');
   }
 
   return {
-    DEFAULT_PROFILE,
-    DEFAULT_SETTINGS,
-    load,
-    save,
-    enterDemo,
-    exitDemo,
-    getIsDemo,
-    mergeWithDefaults,
-    smartMergeWatchSession,
-    parseWatchFile
+    DEFAULT_PROFILE, DEFAULT_SETTINGS, load, save, enterDemo, exitDemo, logoutLocal, getIsDemo,
+    mergeWithDefaults, smartMergeWatchSession, parseWatchFile
   };
 })();

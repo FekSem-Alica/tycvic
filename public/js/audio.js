@@ -55,6 +55,15 @@ window.TYCVIC_AUDIO = (() => {
     playTone(660, 0, 0.09, 0.08);
   }
 
+  function chimeVictory(mode) {
+    if (mode === 'mute') return;
+    // Bright celebratory fanfare chord (C5 -> E5 -> G5 -> C6)
+    playTone(523.25, 0, 0.18, 0.14);
+    playTone(659.25, 0.11, 0.20, 0.15);
+    playTone(783.99, 0.22, 0.24, 0.16);
+    playTone(1046.5, 0.34, 0.55, 0.18);
+  }
+
   function speakExercise(name, mode, lang = 'sk') {
     if (mode !== 'hybrid') return;
     if (!('speechSynthesis' in window)) return;
@@ -78,6 +87,7 @@ window.TYCVIC_AUDIO = (() => {
     chimeRestStart,
     chimeRestEnd,
     chimeTick,
+    chimeVictory,
     speakExercise
   };
 })();

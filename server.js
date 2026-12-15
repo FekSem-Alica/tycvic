@@ -368,6 +368,7 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`TyCvič beží na http://localhost:${PORT}`);
+const HOST = process.env.HOST || '0.0.0.0';
+server.listen(PORT, HOST, () => {
+  console.log(`TyCvič beží na http://localhost:${PORT} (sieť: http://0.0.0.0:${PORT})`);
 });

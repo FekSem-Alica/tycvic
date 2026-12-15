@@ -3,7 +3,7 @@ window.TYCVIC_BRAIN = (() => {
   const ALL_MUSCLES = ['glutes', 'legs', 'back', 'chest', 'shoulders', 'arms', 'core'];
 
   function getExerciseById(id) {
-    return window.TYCVIC_EXERCISES.find((e) => e.id === id);
+    return (window.TYCVIC_EXERCISES || []).find((e) => e.id === id);
   }
 
   // Calculate freshness (0..100) for each muscle based on the last 5 days of workouts (Home + Gym combined)
@@ -41,22 +41,72 @@ window.TYCVIC_BRAIN = (() => {
     return freshness;
   }
 
+  // Adaptive prediction engine when user picks "Neviem" for weekly goal or workout duration:
+  // - Cold-start (0–2 workouts): evidence-based sustainable starter baseline from profile (gym vs home + equipment)
+  // - Adaptive (3+ workouts): dynamically adjusts from actual weekly consistency, completed durations & feel ratings
+  function computeAdaptiveRhythm(state) {
+    const profile = state.profile || {};
+    const workouts = state.workouts || [];
+    const now = Date.now();
+    const DAY = 86400000;
+    const isColdStart = workouts.length < 3;
+
+    // 1. Cold-start baseline (new user without history yet)
+    const hasHomeGear = Array.isArray(profile.homeEquipment) && profile.homeEquipment.length > 0;
+    let predictedWeeklyGoal = 3; // WHO/ACSM sustainable habit sweet spot with 48h recovery
+    let predictedDuration = profile.gymEnabled ? 45 : (hasHomeGear ? 40 : 35);
+
+    // 2. Once user has 3+ logged workouts, adapt smoothly from real history
+    if (!isColdStart) {
+      const recent28 = workouts.filter((w) => (now - new Date(w.startedAt).getTime()) <= 28 * DAY);
+      if (recent28.length >= 2) {
+        const weeksSpan = Math.max(1, Math.min(4, Math.ceil((now - Math.min(...recent28.map((w) => new Date(w.startedAt).getTime()))) / (7 * DAY))));
+        const avgPerWeek = recent28.length / weeksSpan;
+        if (avgPerWeek >= 4.4) predictedWeeklyGoal = 5;
+        else if (avgPerWeek >= 3.4) predictedWeeklyGoal = 4;
+        else if (avgPerWeek >= 2.2) predictedWeeklyGoal = 3;
+        else predictedWeeklyGoal = 2;
+      }
+
+      const recentDurs = workouts.slice(0, 6).map((w) => Number(w.durationMin) || 0).filter((n) => n >= 15);
+      if (recentDurs.length >= 2) {
+        let avgDur = recentDurs.reduce((a, b) => a + b, 0) / recentDurs.length;
+        const feels = workouts.slice(0, 3).flatMap((w) => (w.exercises || []).map((e) => e.feel)).filter(Boolean);
+        const easyRatio = feels.length ? feels.filter((f) => f === 'easy').length / feels.length : 0;
+        const hardRatio = feels.length ? feels.filter((f) => f === 'hard').length / feels.length : 0;
+        if (easyRatio > 0.6) avgDur += 5;
+        else if (hardRatio > 0.6) avgDur -= 5;
+        predictedDuration = Math.max(30, Math.min(65, Math.round(avgDur / 5) * 5));
+      }
+    }
+
+    return {
+      weeklyGoal: profile.weeklyGoalAuto ? predictedWeeklyGoal : Number(profile.weeklyGoal || 3),
+      targetDuration: profile.durationAuto ? predictedDuration : Number(profile.targetDuration || 50),
+      predictedWeeklyGoal,
+      predictedDuration,
+      isColdStart,
+      workoutsLogged: workouts.length,
+      workoutsNeeded: Math.max(0, 3 - workouts.length)
+    };
+  }
+
   // Filter exercises available for current environment & user equipment profile
   function getAvailableExercises(state, env, opts = {}) {
     const profile = state.profile;
     const hiddenSet = new Set(state.hidden || []);
+    const gymCardioList = Array.isArray(profile.gymCardioMachines) ? profile.gymCardioMachines : [];
     const userEq = new Set(
       env === 'gym'
-        ? [...(profile.gymEquipment || ['gym_machines', 'cables', 'dumbbells', 'bodyweight']), ...(profile.gymCardio ? ['cardio_machines'] : [])]
-        : [...(profile.homeEquipment || ['mat', 'bodyweight']), 'bodyweight']
+        ? [...(profile.gymEquipment || ['gym_machines', 'cables', 'dumbbells']), ...gymCardioList, 'bodyweight']
+        : [...(profile.homeEquipment || []), 'bodyweight'] // Empty homeEquipment automatically means bodyweight!
     );
 
-    return window.TYCVIC_EXERCISES.filter((ex) => {
+    return (window.TYCVIC_EXERCISES || []).filter((ex) => {
       if (!opts.includeHidden && hiddenSet.has(ex.id)) return false;
       if (ex.env !== 'both' && ex.env !== env) return false;
       if (profile.preferNoJump && ex.lowImpact === false) return false;
       if (env === 'home' && !profile.includePilatesHome && ex.style === 'pilates') return false;
-      // Exercise is usable if user has at least one matching primary gear or all required gear
       const required = ex.equipment || ['bodyweight'];
       const hasGear = required.every((g) => {
         if (g === 'mat' && env === 'gym') return true;
@@ -182,17 +232,15 @@ window.TYCVIC_BRAIN = (() => {
     const candidates = pool
       .filter((ex) => !usedIds.has(ex.id))
       .map((ex, idx) => {
-        let score = 10;
+        let score = (ex.popularity || 50) * 0.45 + (ex.curated ? 28 : 0);
         const mHit = (ex.muscles || []).filter((m) => preferredMuscles.includes(m)).length;
-        score += mHit * 8;
-        if (favSet.has(ex.id)) score += 4;
-        if (preferAnchor && ex.anchor) score += 9;
-        if (preferStyle && ex.style === preferStyle) score += 6;
-        // Structured variety: anchors return readily, accessories rotate away if used recently
-        if (!ex.anchor && recentIds.has(ex.id)) score -= 12;
-        if (usedSwapGroups.has(ex.swapGroup)) score -= 15;
-        // Deterministic-ish variety nudge when user clicks "Another option"
-        score += ((idx * 7 + seedOffset * 13) % 9) * 0.9;
+        score += mHit * 9;
+        if (favSet.has(ex.id)) score += 6;
+        if (preferAnchor && ex.anchor) score += 12;
+        if (preferStyle && ex.style === preferStyle) score += 7;
+        if (!ex.anchor && recentIds.has(ex.id)) score -= 14;
+        if (usedSwapGroups.has(ex.swapGroup)) score -= 18;
+        score += ((idx * 7 + seedOffset * 13) % 11) * 0.9;
         return { ex, score };
       })
       .sort((a, b) => b.score - a.score);
@@ -282,15 +330,16 @@ window.TYCVIC_BRAIN = (() => {
     const usedIds = new Set();
     const usedSwapGroups = new Set();
 
-    const targetMin = Number(profile.targetDuration || 50);
-    // Scale number of main exercises to cleanly fit 45-55 min (default 50 min => 2 warmup + 6 main + 1 finisher + 2 cooldown = ~48-54 min)
+    const adaptive = computeAdaptiveRhythm(state);
+    const targetMin = adaptive.targetDuration;
+    const hasGymCardio = Array.isArray(profile.gymCardioMachines) && profile.gymCardioMachines.length > 0;
     const mainCount = targetMin <= 35 ? 4 : targetMin >= 60 ? 7 : 6;
     const warmPool = available.filter((e) => e.phase === 'warmup');
     const mainPool = available.filter((e) => e.phase === 'main');
     const finPool = available.filter((e) => e.phase === 'finisher');
     const coolPool = available.filter((e) => e.phase === 'cooldown');
 
-    const warmups = pickScored(warmPool, env === 'gym' && profile.gymCardio ? 2 : 3, {
+    const warmups = pickScored(warmPool, env === 'gym' && hasGymCardio ? 2 : 3, {
       preferredMuscles: meta.muscles,
       favorites: state.favorites,
       usedIds,
@@ -406,23 +455,29 @@ window.TYCVIC_BRAIN = (() => {
     };
   }
 
-  // Instant 1-tap swap ("Stroj je obsadený -> Vymeniť")
-  function getSwapAlternatives(state, currentEx, env, excludeIds = []) {
+  // Instant 1-tap swap (general swap OR machine-busy replacement avoiding occupied equipment)
+  function getSwapAlternatives(state, currentEx, env, excludeIds = [], opts = {}) {
     const exclude = new Set([currentEx.id, ...excludeIds]);
+    const avoidEq = new Set((opts.avoidEquipment || []).filter((g) => g !== 'bodyweight' && g !== 'mat'));
     const available = getAvailableExercises(state, env).filter((e) => !exclude.has(e.id) && e.phase === currentEx.phase);
 
     return available
       .map((ex) => {
-        let score = 0;
-        if (ex.swapGroup && ex.swapGroup === currentEx.swapGroup) score += 20;
+        let score = (ex.curated ? 12 : 0) + (ex.popularity || 50) * 0.1;
+        if (ex.swapGroup && ex.swapGroup === currentEx.swapGroup) score += 22;
         const sharedMuscles = (ex.muscles || []).filter((m) => (currentEx.muscles || []).includes(m)).length;
         score += sharedMuscles * 7;
         if (ex.style === currentEx.style) score += 3;
+        if (avoidEq.size > 0) {
+          const usesBusyEq = (ex.equipment || []).some((g) => avoidEq.has(g));
+          if (!usesBusyEq) score += 28; // Strongly prefer free alternatives (dumbbells / bodyweight / other gear)
+          else score -= 18;
+        }
         return { ex, score };
       })
-      .filter((x) => x.score >= 7)
+      .filter((x) => x.score >= 8)
       .sort((a, b) => b.score - a.score)
-      .slice(0, 4)
+      .slice(0, 5)
       .map((x) => x.ex);
   }
 
@@ -509,6 +564,7 @@ window.TYCVIC_BRAIN = (() => {
     ALL_MUSCLES,
     getExerciseById,
     computeMuscleFreshness,
+    computeAdaptiveRhythm,
     getAvailableExercises,
     getProgressionAdvice,
     generateWorkout,
