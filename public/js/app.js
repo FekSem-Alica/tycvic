@@ -191,7 +191,7 @@
           </div>
         </div>
         <div class="card card-hero" style="text-align:center; padding:34px 26px; display:flex; flex-direction:column; align-items:center;">
-          <img src="/icons/icon.svg" alt="TyCvič" class="welcome-logo" />
+          <img src="./icons/icon.svg" alt="TyCvič" class="welcome-logo" />
           <div class="card-kicker" style="justify-content:center;">TYVYMYSLI · TYCVIČ</div>
           <h1 class="hero-title" style="font-size:34px;">${esc(t('appName'))}</h1>
           <div class="title-with-info" style="margin:6px 0 24px;">
@@ -405,7 +405,7 @@
     return `
       <div class="app-shell">
         <aside class="side-rail" aria-label="${lang() === 'en' ? 'Main navigation' : 'Hlavná navigácia'}">
-          <div class="rail-logo" title="TyCvič"><img src="/icons/icon.svg" alt="TyCvič" /></div>
+          <div class="rail-logo" title="TyCvič"><img src="./icons/icon.svg" alt="TyCvič" /></div>
           <nav class="rail-nav">
             ${tabs.map(([id, lbl]) => `
               <button class="rail-btn ${activeTab === id ? 'active' : ''}" data-tab="${id}" title="${esc(lbl)}">
@@ -419,7 +419,7 @@
         <main class="main-wrap">
           <header class="top-bar">
             <div class="top-brand-mobile">
-              <img src="/icons/icon.svg" alt="TyCvič" />
+              <img src="./icons/icon.svg" alt="TyCvič" />
               <span>TyCvič</span>
             </div>
             <div class="top-actions">
@@ -2868,12 +2868,13 @@
 
   async function init() {
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/service-worker.js').catch(() => {});
+      navigator.serviceWorker.register('./service-worker.js').catch(() => {});
     }
+    const isStaticPages = window.location.hostname.endsWith('github.io');
     try {
       const [cfgRes, exRes] = await Promise.all([
-        fetch('/api/config').catch(() => null),
-        fetch('/data/exercises.json?v=10').catch(() => null)
+        isStaticPages ? Promise.resolve(null) : fetch('./api/config').catch(() => null),
+        fetch('./data/exercises.json?v=11').catch(() => null)
       ]);
       if (cfgRes && cfgRes.ok) serverConfig = await cfgRes.json();
       if (exRes && exRes.ok) window.TYCVIC_EXERCISES = await exRes.json();

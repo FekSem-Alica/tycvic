@@ -4,7 +4,8 @@
   "description": "TyCvič — osobná bezplatná webová aplikácia na pestrý pohyb doma aj vo fitku (rodina TyVymysli)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "build": "node scripts/build.js"
   },
   "engines": {
     "node": ">=20.0.0"

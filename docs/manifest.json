@@ -1,0 +1,18 @@
+{
+  "name": "TyCvič — Tvoj pestrý pohyb",
+  "short_name": "TyCvič",
+  "description": "Osobná bezplatná aplikácia na pestrý pohyb doma aj vo fitku.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f1217",
+  "theme_color": "#0f1217",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
