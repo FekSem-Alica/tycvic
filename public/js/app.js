@@ -152,6 +152,42 @@
     showToast(lang() === 'en' ? 'Your Google session expired — please sign in again.' : 'Prihlásenie cez Google vypršalo — prihlás sa prosím znova.');
   }
 
+  async function pullFromDriveIfNewer(forceRender = true) {
+    if (!serverConfig.googleConnected || STORE.getIsDemo() || !state) return false;
+    try {
+      const res = await fetch('/api/drive/sync');
+      if (res.status === 401) { forceReloginScreen(); return false; }
+      if (!res.ok) return false;
+      const syncJson = await res.json();
+      if (!syncJson.found || !syncJson.data) return false;
+      const remote = STORE.mergeWithDefaults(syncJson.data);
+      const activeEmail = (serverConfig.googleUser?.email || '').toLowerCase();
+      if (remote.updatedAt && (!state.updatedAt || remote.updatedAt > state.updatedAt)) {
+        const byKey = new Map();
+        [...(state.workouts || []), ...(remote.workouts || [])].forEach((w) => {
+          const k = w.externalId || w.id;
+          byKey.set(k, w);
+        });
+        const bmMap = new Map();
+        [...(state.bodyMeasurements || []), ...(remote.bodyMeasurements || [])].forEach((m) => bmMap.set(m.id, m));
+        const cpMap = new Map();
+        [...(state.customPlans || []), ...(remote.customPlans || [])].forEach((cp) => cpMap.set(cp.id, cp));
+        state = STORE.mergeWithDefaults({
+          ...remote,
+          accountEmail: activeEmail || remote.accountEmail,
+          workouts: Array.from(byKey.values()).sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt)),
+          bodyMeasurements: Array.from(bmMap.values()),
+          customPlans: Array.from(cpMap.values())
+        });
+        await STORE.save(state);
+        refreshProposed();
+        if (forceRender) render();
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
   async function persist() {
     await STORE.save(state);
     if (serverConfig.googleConnected && !STORE.getIsDemo()) {
@@ -3217,10 +3253,10 @@
             return;
           }
           const items = json.activities || [];
-          let merged = 0; let added = 0; let dupes = 0;
+          let merged = 0; let added = 0; let updated = 0; let dupes = 0;
           items.forEach((item) => {
             const r = STORE.smartMergeWatchSession(state, { ...item, watchSource: item.watchSource || 'Google Health' });
-            if (r.merged) merged++; else if (r.added) added++; else if (r.duplicate) dupes++;
+            if (r.merged) merged++; else if (r.added) added++; else if (r.updated) updated++; else if (r.duplicate) dupes++;
           });
           pendingWatchSuggestions = [];
           await persist();
@@ -3228,10 +3264,10 @@
             running: false,
             label: lang() === 'en' ? '✅ Google Health sync complete' : '✅ Synchronizácia Google Health dokončená',
             summary: lang() === 'en'
-              ? `Found ${items.length} activities · ${added} new · ${merged} paired · ${dupes} already in history`
-              : `Nájdených ${items.length} aktivít · ${added} nových · ${merged} spárovaných · ${dupes} už uložených`
+              ? `Found ${items.length} · ${added} new · ${updated} updated · ${merged} paired · ${dupes} unchanged`
+              : `Nájdených ${items.length} · ${added} nových · ${updated} aktualizovaných · ${merged} spárovaných · ${dupes} bez zmeny`
           };
-          showToast(merged > 0 ? t('toastMerged') : `${t('toastImported')} ${added}`);
+          showToast(merged > 0 ? t('toastMerged') : (updated > 0 ? (lang() === 'en' ? `Updated ${updated} activities` : `Aktualizovaných ${updated} aktivít`) : `${t('toastImported')} ${added}`));
           render();
         } catch (err) {
           syncStatus = { running: false, label: '⚠️ Google Health', summary: lang() === 'en' ? 'Connection error' : 'Chyba spojenia so serverom' };
@@ -3827,7 +3863,10 @@
       if (w) {
         const fd = new FormData(form);
         const title = String(fd.get('title') || '').trim();
-        if (title) w.title = { sk: title, en: title };
+        if (title) {
+          w.title = { sk: title, en: title };
+          w.customRenamed = true;
+        }
         const envVal = String(fd.get('env') || 'other');
         w.env = envVal;
         if (envVal === 'other' && title) w.sportType = title;
@@ -4019,7 +4058,7 @@
       }, 180000);
     }
 
-    // Re-check session whenever user returns to an already-open tab on phone/PC
+    // Re-check session & pull newer Drive changes whenever user returns to an already-open tab on phone/PC
     document.addEventListener('visibilitychange', async () => {
       if (document.visibilityState !== 'visible' || STORE.getIsDemo() || screen === 'welcome') return;
       if (!serverConfig.googleConfigured || state?.profile?.localOnly) return;
@@ -4029,6 +4068,10 @@
           const cfg = await r.json();
           if (cfg.googleConfigured && !cfg.googleConnected) {
             forceReloginScreen();
+            return;
+          }
+          if (cfg.googleConnected) {
+            await pullFromDriveIfNewer(true);
           }
         }
       } catch {}

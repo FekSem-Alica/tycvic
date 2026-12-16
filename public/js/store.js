@@ -414,17 +414,53 @@ window.TYCVIC_STORE = (() => {
 
   function smartMergeWatchSession(state, watchItem) {
     const targetTime = new Date(watchItem.startedAt).getTime();
-    if (Number.isNaN(targetTime)) return { merged: false, added: false };
-    if (watchItem.externalId && state.workouts.some((w) => w.externalId === watchItem.externalId)) {
-      return { merged: false, added: false, duplicate: true };
+    if (Number.isNaN(targetTime)) return { merged: false, added: false, updated: false };
+    const hrZones = watchItem.hrZones || computeHrZones(watchItem.hrSamples, watchItem.avgHr, watchItem.maxHr, watchItem.durationMin);
+
+    if (watchItem.externalId) {
+      const existing = state.workouts.find((w) => w.externalId === watchItem.externalId);
+      if (existing) {
+        let changed = false;
+        const incomingTitle = typeof watchItem.title === 'object' ? watchItem.title : { sk: watchItem.title, en: watchItem.title };
+        if (!existing.customRenamed && incomingTitle.sk && (typeof existing.title === 'object' ? existing.title.sk : existing.title) !== incomingTitle.sk) {
+          existing.title = incomingTitle;
+          changed = true;
+        }
+        const updateNum = (field, val) => {
+          if (val != null && val !== existing[field]) { existing[field] = val; changed = true; }
+        };
+        updateNum('durationMin', watchItem.durationMin ? Math.max(1, Math.round(watchItem.durationMin)) : null);
+        updateNum('calories', watchItem.calories ? Math.round(watchItem.calories) : null);
+        updateNum('avgHr', watchItem.avgHr ? Math.round(watchItem.avgHr) : null);
+        updateNum('maxHr', watchItem.maxHr ? Math.round(watchItem.maxHr) : null);
+        updateNum('minHr', watchItem.minHr ? Math.round(watchItem.minHr) : null);
+        updateNum('distanceKm', watchItem.distanceKm || null);
+        updateNum('elevationGain', watchItem.elevationGain || null);
+        updateNum('avgCadence', watchItem.avgCadence || null);
+        updateNum('avgPace', watchItem.avgPace || null);
+        updateNum('steps', watchItem.steps || null);
+        updateNum('zoneMinutes', watchItem.zoneMinutes || null);
+        updateNum('cardioLoad', watchItem.cardioLoad || null);
+        if (watchItem.hrSamples && watchItem.hrSamples.length && (!existing.hrSamples || existing.hrSamples.length < watchItem.hrSamples.length)) {
+          existing.hrSamples = watchItem.hrSamples;
+          changed = true;
+        }
+        if (hrZones && JSON.stringify(hrZones) !== JSON.stringify(existing.hrZones)) {
+          existing.hrZones = hrZones;
+          changed = true;
+        }
+        if (watchItem.sportType && !existing.customRenamed && watchItem.sportType !== existing.sportType) {
+          existing.sportType = watchItem.sportType;
+          changed = true;
+        }
+        return { merged: false, added: false, updated: changed, duplicate: !changed, workout: existing };
+      }
     }
     const TWO_HALF_HOURS = 2.5 * 60 * 60 * 1000;
     const match = state.workouts.find((w) => {
       const wt = new Date(w.startedAt).getTime();
       return Math.abs(wt - targetTime) <= TWO_HALF_HOURS && w.source !== 'watch';
     });
-
-    const hrZones = watchItem.hrZones || computeHrZones(watchItem.hrSamples, watchItem.avgHr, watchItem.maxHr, watchItem.durationMin);
 
     if (match) {
       match.calories = watchItem.calories || match.calories;
