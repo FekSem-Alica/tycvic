@@ -346,6 +346,58 @@ window.TYCVIC_STORE = (() => {
 
   function getIsDemo() { return isDemo; }
 
+  function computeHrZones(hrSamples, avgHr, maxHr, durationMin, userMaxHr = 188) {
+    const refMax = Math.max(userMaxHr || 188, maxHr || 0);
+    const thresholds = [0.60, 0.70, 0.80, 0.90]; // Z1 <60%, Z2 60-70, Z3 70-80, Z4 80-90, Z5 >=90%
+    const counts = [0, 0, 0, 0, 0];
+
+    if (Array.isArray(hrSamples) && hrSamples.length >= 4) {
+      hrSamples.forEach((bpm) => {
+        const ratio = bpm / refMax;
+        if (ratio < thresholds[0]) counts[0]++;
+        else if (ratio < thresholds[1]) counts[1]++;
+        else if (ratio < thresholds[2]) counts[2]++;
+        else if (ratio < thresholds[3]) counts[3]++;
+        else counts[4]++;
+      });
+      const total = hrSamples.length;
+      return counts.map((c, idx) => ({
+        zone: idx + 1,
+        pct: Math.round((c / total) * 100),
+        min: Math.round((c / total) * (durationMin || 30))
+      }));
+    }
+
+    if (avgHr && avgHr > 50) {
+      // Smooth Gaussian-like estimate around avgHr when only summary HR is available
+      const spread = Math.max(10, ((maxHr || avgHr + 22) - avgHr) * 0.65);
+      const synthetic = [];
+      for (let i = 0; i < 30; i++) {
+        const z = ((i / 29) - 0.5) * 2.4;
+        const val = Math.min(maxHr || refMax, Math.max(70, avgHr + z * spread));
+        synthetic.push(val);
+      }
+      return computeHrZones(synthetic, null, maxHr, durationMin, refMax);
+    }
+    return null;
+  }
+
+  function haversineKm(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLon = ((lon2 - lon1) * Math.PI) / 180;
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function downsampleArray(arr, maxPoints = 40) {
+    if (!Array.isArray(arr) || arr.length <= maxPoints) return arr || [];
+    const step = arr.length / maxPoints;
+    const out = [];
+    for (let i = 0; i < maxPoints; i++) out.push(Math.round(arr[Math.floor(i * step)]));
+    return out;
+  }
+
   function smartMergeWatchSession(state, watchItem) {
     const targetTime = new Date(watchItem.startedAt).getTime();
     if (Number.isNaN(targetTime)) return { merged: false, added: false };
@@ -358,10 +410,21 @@ window.TYCVIC_STORE = (() => {
       return Math.abs(wt - targetTime) <= TWO_HALF_HOURS && w.source !== 'watch';
     });
 
+    const hrZones = watchItem.hrZones || computeHrZones(watchItem.hrSamples, watchItem.avgHr, watchItem.maxHr, watchItem.durationMin);
+
     if (match) {
       match.calories = watchItem.calories || match.calories;
       match.avgHr = watchItem.avgHr || match.avgHr;
       match.maxHr = watchItem.maxHr || match.maxHr;
+      match.minHr = watchItem.minHr || match.minHr || null;
+      if (watchItem.hrSamples && watchItem.hrSamples.length) match.hrSamples = watchItem.hrSamples;
+      if (hrZones) match.hrZones = hrZones;
+      if (watchItem.distanceKm) match.distanceKm = watchItem.distanceKm;
+      if (watchItem.elevationGain) match.elevationGain = watchItem.elevationGain;
+      if (watchItem.avgCadence) match.avgCadence = watchItem.avgCadence;
+      if (watchItem.avgPace) match.avgPace = watchItem.avgPace;
+      if (watchItem.sportType) match.sportType = watchItem.sportType;
+      if (watchItem.sufferScore) match.sufferScore = watchItem.sufferScore;
       if (watchItem.durationMin && watchItem.durationMin > 5) match.durationMin = watchItem.durationMin;
       match.source = 'merged';
       match.watchSource = watchItem.watchSource || watchItem.source || 'Watch';
@@ -380,6 +443,15 @@ window.TYCVIC_STORE = (() => {
       calories: Math.round(watchItem.calories || 200),
       avgHr: watchItem.avgHr ? Math.round(watchItem.avgHr) : null,
       maxHr: watchItem.maxHr ? Math.round(watchItem.maxHr) : null,
+      minHr: watchItem.minHr ? Math.round(watchItem.minHr) : null,
+      hrSamples: watchItem.hrSamples || null,
+      hrZones: hrZones || null,
+      distanceKm: watchItem.distanceKm || null,
+      elevationGain: watchItem.elevationGain || null,
+      avgCadence: watchItem.avgCadence || null,
+      avgPace: watchItem.avgPace || null,
+      sportType: watchItem.sportType || null,
+      sufferScore: watchItem.sufferScore || null,
       source: 'watch',
       watchSource: watchItem.watchSource || watchItem.source || 'Watch',
       muscles: watchItem.muscles || [],
@@ -395,16 +467,31 @@ window.TYCVIC_STORE = (() => {
     if (lower.endsWith('.json')) {
       const parsed = JSON.parse(text);
       const list = Array.isArray(parsed) ? parsed : (parsed.activities || parsed.workouts || [parsed]);
-      return list.filter(Boolean).map((item) => ({
-        externalId: item.externalId || item.id || null,
-        title: item.title || item.name || 'Watch Workout',
-        startedAt: item.startedAt || item.start_date || new Date().toISOString(),
-        durationMin: item.durationMin || Math.round((item.moving_time || item.durationSec || 1800) / 60),
-        calories: item.calories || 250,
-        avgHr: item.avgHr || item.average_heartrate || null,
-        maxHr: item.maxHr || item.max_heartrate || null,
-        watchSource: item.watchSource || 'Watch JSON'
-      }));
+      return list.filter(Boolean).map((item) => {
+        const durMin = item.durationMin || Math.max(1, Math.round((item.moving_time || item.elapsed_time || item.durationSec || 1800) / 60));
+        const distKm = item.distanceKm || (item.distance ? Math.round((item.distance / 1000) * 100) / 100 : null);
+        const avgHr = item.avgHr || (item.average_heartrate ? Math.round(item.average_heartrate) : null);
+        const maxHr = item.maxHr || (item.max_heartrate ? Math.round(item.max_heartrate) : null);
+        const hrSamples = Array.isArray(item.hrSamples) ? downsampleArray(item.hrSamples, 40) : null;
+        return {
+          externalId: item.externalId || (item.id ? `json_${item.id}` : null),
+          title: item.title || item.name || 'Watch Workout',
+          sportType: item.sportType || item.sport_type || item.type || null,
+          startedAt: item.startedAt || item.start_date || new Date().toISOString(),
+          durationMin: durMin,
+          calories: Math.round(item.calories || (durMin * 6.5)),
+          avgHr,
+          maxHr,
+          minHr: item.minHr || null,
+          hrSamples,
+          hrZones: item.hrZones || computeHrZones(hrSamples, avgHr, maxHr, durMin),
+          distanceKm: distKm,
+          elevationGain: item.elevationGain || (item.total_elevation_gain ? Math.round(item.total_elevation_gain) : null),
+          avgCadence: item.avgCadence || (item.average_cadence ? Math.round(item.average_cadence) : null),
+          avgPace: item.avgPace || (distKm && distKm > 0.2 ? Math.round((durMin / distKm) * 100) / 100 : null),
+          watchSource: item.watchSource || item.device_name || 'Watch JSON'
+        };
+      });
     }
     const parser = new DOMParser();
     const doc = parser.parseFromString(text, 'application/xml');
@@ -413,41 +500,133 @@ window.TYCVIC_STORE = (() => {
         const sport = act.getAttribute('Sport') || 'Workout';
         const idNode = act.getElementsByTagName('Id')[0];
         const startedAt = idNode ? idNode.textContent.trim() : new Date().toISOString();
-        let totalSec = 0; let totalCal = 0; let hrSum = 0; let hrCount = 0; let maxHr = 0;
+        let totalSec = 0; let totalCal = 0; let totalDistM = 0;
+        const hrs = []; const cadences = []; const alts = [];
         Array.from(act.getElementsByTagName('Lap')).forEach((lap) => {
           const t = lap.getElementsByTagName('TotalTimeSeconds')[0];
           const c = lap.getElementsByTagName('Calories')[0];
+          const d = lap.getElementsByTagName('DistanceMeters')[0];
           if (t) totalSec += parseFloat(t.textContent) || 0;
           if (c) totalCal += parseFloat(c.textContent) || 0;
+          if (d) totalDistM += parseFloat(d.textContent) || 0;
         });
-        Array.from(act.getElementsByTagName('HeartRateBpm')).forEach((h) => {
-          const v = h.getElementsByTagName('Value')[0];
-          const num = v ? parseFloat(v.textContent) : NaN;
-          if (!Number.isNaN(num) && num > 30) { hrSum += num; hrCount++; if (num > maxHr) maxHr = num; }
+        Array.from(act.getElementsByTagName('Trackpoint')).forEach((tp) => {
+          const hNode = tp.getElementsByTagName('HeartRateBpm')[0];
+          if (hNode) {
+            const v = hNode.getElementsByTagName('Value')[0];
+            const num = v ? parseFloat(v.textContent) : NaN;
+            if (!Number.isNaN(num) && num > 30) hrs.push(num);
+          }
+          const altNode = tp.getElementsByTagName('AltitudeMeters')[0];
+          if (altNode) {
+            const a = parseFloat(altNode.textContent);
+            if (!Number.isNaN(a)) alts.push(a);
+          }
+          const cadNode = tp.getElementsByTagName('Cadence')[0] || tp.getElementsByTagName('RunCadence')[0];
+          if (cadNode) {
+            const cd = parseFloat(cadNode.textContent);
+            if (!Number.isNaN(cd) && cd > 0) cadences.push(cd);
+          }
         });
+        let elevGain = 0;
+        for (let i = 1; i < alts.length; i++) {
+          const diff = alts[i] - alts[i - 1];
+          if (diff > 0.5 && diff < 30) elevGain += diff;
+        }
+        const durMin = Math.max(1, Math.round(totalSec / 60));
+        const distKm = totalDistM > 50 ? Math.round((totalDistM / 1000) * 100) / 100 : null;
+        const avgHr = hrs.length ? Math.round(hrs.reduce((s, n) => s + n, 0) / hrs.length) : null;
+        const maxHr = hrs.length ? Math.round(Math.max(...hrs)) : null;
+        const minHr = hrs.length ? Math.round(Math.min(...hrs)) : null;
+        const hrSamples = hrs.length ? downsampleArray(hrs, 40) : null;
+        const avgCadence = cadences.length ? Math.round(cadences.reduce((s, n) => s + n, 0) / cadences.length) : null;
         return {
-          externalId: `tcx_${startedAt}_${idx}`, title: sport, startedAt,
-          durationMin: Math.max(1, Math.round(totalSec / 60)),
-          calories: Math.round(totalCal || (totalSec / 60) * 6.5),
-          avgHr: hrCount ? Math.round(hrSum / hrCount) : null,
-          maxHr: maxHr ? Math.round(maxHr) : null,
+          externalId: `tcx_${startedAt}_${idx}`,
+          title: sport,
+          sportType: sport,
+          startedAt,
+          durationMin: durMin,
+          calories: Math.round(totalCal || durMin * 6.5),
+          avgHr, maxHr, minHr,
+          hrSamples,
+          hrZones: computeHrZones(hrs.length ? hrs : hrSamples, avgHr, maxHr, durMin),
+          distanceKm: distKm,
+          elevationGain: elevGain > 1 ? Math.round(elevGain) : null,
+          avgCadence,
+          avgPace: distKm && distKm > 0.2 ? Math.round((durMin / distKm) * 100) / 100 : null,
           watchSource: 'Garmin/TCX'
         };
       });
     }
     if (lower.endsWith('.gpx')) {
       const nameNode = doc.getElementsByTagName('name')[0];
-      const times = Array.from(doc.getElementsByTagName('time')).map((n) => new Date(n.textContent.trim()).getTime()).filter((n) => !Number.isNaN(n));
+      const trkpts = Array.from(doc.getElementsByTagName('trkpt'));
+      const times = []; const hrs = []; const cadences = []; const alts = [];
+      let totalDistKm = 0; let prevLat = null; let prevLon = null;
+      trkpts.forEach((pt) => {
+        const lat = parseFloat(pt.getAttribute('lat'));
+        const lon = parseFloat(pt.getAttribute('lon'));
+        if (!Number.isNaN(lat) && !Number.isNaN(lon)) {
+          if (prevLat !== null) totalDistKm += haversineKm(prevLat, prevLon, lat, lon);
+          prevLat = lat; prevLon = lon;
+        }
+        const tNode = pt.getElementsByTagName('time')[0];
+        if (tNode) {
+          const ts = new Date(tNode.textContent.trim()).getTime();
+          if (!Number.isNaN(ts)) times.push(ts);
+        }
+        const eleNode = pt.getElementsByTagName('ele')[0];
+        if (eleNode) {
+          const el = parseFloat(eleNode.textContent);
+          if (!Number.isNaN(el)) alts.push(el);
+        }
+        // Extract HR and cadence from GPX extensions (gpxtpx:hr, ns3:hr, hr, cad)
+        Array.from(pt.getElementsByTagName('*')).forEach((el) => {
+          const ln = (el.localName || el.tagName || '').toLowerCase();
+          if (ln === 'hr' || ln.endsWith(':hr')) {
+            const v = parseFloat(el.textContent);
+            if (!Number.isNaN(v) && v > 30) hrs.push(v);
+          } else if (ln === 'cad' || ln.endsWith(':cad')) {
+            const v = parseFloat(el.textContent);
+            if (!Number.isNaN(v) && v > 0) cadences.push(v);
+          }
+        });
+      });
+      let elevGain = 0;
+      for (let i = 1; i < alts.length; i++) {
+        const diff = alts[i] - alts[i - 1];
+        if (diff > 0.5 && diff < 30) elevGain += diff;
+      }
       const startTs = times.length ? Math.min(...times) : Date.now();
       const endTs = times.length ? Math.max(...times) : startTs + 30 * 60000;
       const durationMin = Math.max(1, Math.round((endTs - startTs) / 60000));
-      return [{ externalId: `gpx_${startTs}`, title: nameNode ? nameNode.textContent.trim() : 'GPX Activity', startedAt: new Date(startTs).toISOString(), durationMin, calories: Math.round(durationMin * 6.2), avgHr: null, maxHr: null, watchSource: 'GPX' }];
+      const distKm = totalDistKm > 0.05 ? Math.round(totalDistKm * 100) / 100 : null;
+      const avgHr = hrs.length ? Math.round(hrs.reduce((s, n) => s + n, 0) / hrs.length) : null;
+      const maxHr = hrs.length ? Math.round(Math.max(...hrs)) : null;
+      const minHr = hrs.length ? Math.round(Math.min(...hrs)) : null;
+      const hrSamples = hrs.length ? downsampleArray(hrs, 40) : null;
+      const avgCadence = cadences.length ? Math.round(cadences.reduce((s, n) => s + n, 0) / cadences.length) : null;
+      return [{
+        externalId: `gpx_${startTs}`,
+        title: nameNode ? nameNode.textContent.trim() : 'GPX Activity',
+        startedAt: new Date(startTs).toISOString(),
+        durationMin,
+        calories: Math.round(durationMin * (avgHr ? (avgHr / 20) : 6.2)),
+        avgHr, maxHr, minHr,
+        hrSamples,
+        hrZones: computeHrZones(hrs.length ? hrs : hrSamples, avgHr, maxHr, durationMin),
+        distanceKm: distKm,
+        elevationGain: elevGain > 1 ? Math.round(elevGain) : null,
+        avgCadence,
+        avgPace: distKm && distKm > 0.2 ? Math.round((durationMin / distKm) * 100) / 100 : null,
+        watchSource: 'GPX'
+      }];
     }
     throw new Error('Unsupported format');
   }
 
   return {
     DEFAULT_PROFILE, DEFAULT_SETTINGS, load, save, enterDemo, exitDemo, logoutLocal, getIsDemo,
-    mergeWithDefaults, smartMergeWatchSession, parseWatchFile
+    mergeWithDefaults, smartMergeWatchSession, parseWatchFile, computeHrZones
   };
 })();

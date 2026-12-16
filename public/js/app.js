@@ -26,6 +26,8 @@
   let selectedCalDate = null;
   let historyFilter = 'all'; // 'all' | 'home' | 'gym' | 'watch'
   let expandedHistoryIds = new Set();
+  let pendingWatchSuggestions = [];
+  let dismissedWatchIds = new Set();
 
   // Active workout & Modals
   let activeSession = null;
@@ -434,6 +436,8 @@
             </div>
           ` : ''}
 
+          ${renderWatchSuggestionBanner()}
+
           ${tabHtml}
         </main>
 
@@ -746,6 +750,205 @@
     return { start, end };
   }
 
+  function formatPace(paceMin) {
+    if (!paceMin || !Number.isFinite(paceMin)) return '';
+    const mins = Math.floor(paceMin);
+    const secs = Math.round((paceMin - mins) * 60);
+    return `${mins}:${String(secs).padStart(2, '0')} /km`;
+  }
+
+  function computeWorkoutVolume(w) {
+    let vol = 0;
+    (w.exercises || []).forEach((it) => {
+      (it.sets || []).forEach((s) => {
+        if (s.weight && s.reps) vol += Number(s.weight) * Number(s.reps);
+      });
+    });
+    return Math.round(vol);
+  }
+
+  function getZoneLabels() {
+    return lang() === 'en'
+      ? ['Z1 Warm-up', 'Z2 Fat Burn', 'Z3 Aerobic', 'Z4 Threshold', 'Z5 Peak']
+      : ['Z1 Rozcvička', 'Z2 Spaľovanie', 'Z3 Aeróbna', 'Z4 Intenzívna', 'Z5 Maximum'];
+  }
+
+  function renderHrZonesBlock(zones, compact = false) {
+    if (!Array.isArray(zones) || !zones.some((z) => z.pct > 0)) return '';
+    const labels = getZoneLabels();
+    const stacked = `
+      <div class="hr-zone-bar" title="${lang() === 'en' ? 'Heart rate zones Z1–Z5' : 'Tepové zóny Z1–Z5'}">
+        ${zones.filter((z) => z.pct > 0).map((z) => `<div class="hr-zone-seg hz-${z.zone}" style="width:${z.pct}%"></div>`).join('')}
+      </div>
+    `;
+    if (compact) return stacked;
+    return `
+      ${stacked}
+      <div class="hr-zone-rows">
+        ${zones.map((z, i) => `
+          <div class="hr-zone-row">
+            <div class="hr-zone-lbl"><span class="hr-zone-dot hz-${z.zone}"></span>${esc(labels[i])}</div>
+            <div class="hr-zone-track"><div class="hr-zone-fill hz-${z.zone}" style="width:${z.pct}%"></div></div>
+            <div class="hr-zone-val">${z.min} min · ${z.pct}%</div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderHrSparklineSvg(samples, minHr, avgHr, maxHr) {
+    if (!Array.isArray(samples) || samples.length < 3) return '';
+    const W = 400; const H = 84; const pad = 8;
+    const min = Math.min(...samples) - 6;
+    const max = Math.max(...samples) + 6;
+    const span = Math.max(12, max - min);
+    const pts = samples.map((v, i) => {
+      const x = pad + (i / (samples.length - 1)) * (W - pad * 2);
+      const y = H - pad - ((v - min) / span) * (H - pad * 2);
+      return [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+    });
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0]},${p[1]}`).join(' ');
+    const areaPath = `${linePath} L${pts[pts.length - 1][0]},${H - pad} L${pts[0][0]},${H - pad} Z`;
+    const gradId = 'hrg_' + Math.random().toString(36).slice(2, 7);
+    return `
+      <div class="trend-chart-wrap" style="margin-top:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; font-size:11.5px;" class="muted tabular">
+          <span>❤ ${lang() === 'en' ? 'Heart rate curve' : 'Priebeh tepu'}</span>
+          <span>${minHr ? `min ${minHr} · ` : ''}${avgHr ? `Ø ${avgHr} · ` : ''}${maxHr ? `max ${maxHr} bpm` : ''}</span>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" class="hr-spark-svg" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.42" />
+              <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          <path d="${areaPath}" fill="url(#${gradId})" />
+          <path d="${linePath}" fill="none" stroke="#fb7185" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+    `;
+  }
+
+  function renderTrendChartSvg(inPeriod) {
+    const sorted = [...inPeriod].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt)).slice(-14);
+    if (sorted.length < 2) return '';
+    const W = 440; const H = 122; const padX = 14; const padY = 16;
+    const mins = sorted.map((w) => Number(w.durationMin) || 0);
+    const maxM = Math.max(45, ...mins);
+    const pts = sorted.map((w, i) => {
+      const x = padX + (i / (sorted.length - 1)) * (W - padX * 2);
+      const y = H - padY - ((Number(w.durationMin) || 0) / maxM) * (H - padY * 2);
+      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, w };
+    });
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
+    const areaPath = `${linePath} L${pts[pts.length - 1].x},${H - padY} L${pts[0].x},${H - padY} Z`;
+    const hrPts = sorted.map((w, i) => w.avgHr ? { x: pts[i].x, y: H - padY - ((Math.min(200, Math.max(80, w.avgHr)) - 80) / 120) * (H - padY * 2), hr: w.avgHr } : null).filter(Boolean);
+    const hrLine = hrPts.length >= 2 ? hrPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ') : '';
+    return `
+      <section class="card">
+        <div class="cal-header">
+          <h3 style="font-size:17px;">${lang() === 'en' ? 'Activity & Heart Rate Trend' : 'Trend tréningov a tepu'}</h3>
+          <div style="display:flex; gap:10px; font-size:11.5px;" class="muted">
+            <span><span class="bm-dot" style="background:var(--accent)"></span>${lang() === 'en' ? 'Minutes' : 'Minúty'}</span>
+            ${hrLine ? `<span><span class="bm-dot" style="background:#fb7185"></span>${lang() === 'en' ? 'Avg HR' : 'Priem. tep'}</span>` : ''}
+          </div>
+        </div>
+        <div class="trend-chart-wrap">
+          <svg viewBox="0 0 ${W} ${H}" class="trend-svg" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="trendGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.38" />
+                <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+            <path d="${areaPath}" fill="url(#trendGrad)" />
+            <path d="${linePath}" fill="none" stroke="var(--accent-strong)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+            ${pts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="3.4" fill="var(--accent-strong)"><title>${esc(loc(p.w.title))}: ${p.w.durationMin} min${p.w.avgHr ? ` · ${p.w.avgHr} bpm` : ''}</title></circle>`).join('')}
+            ${hrLine ? `<path d="${hrLine}" fill="none" stroke="#fb7185" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round" />` : ''}
+            ${hrPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="2.8" fill="#fb7185"><title>${p.hr} bpm</title></circle>`).join('')}
+          </svg>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderWatchSuggestionBanner() {
+    if (!pendingWatchSuggestions.length) return '';
+    const item = pendingWatchSuggestions[0];
+    const isPair = Boolean(item._matchedWorkout);
+    const meta = [
+      `${item.durationMin} min`,
+      item.calories ? `${item.calories} kcal` : '',
+      item.avgHr ? `❤ ${item.avgHr} bpm` : '',
+      item.distanceKm ? `${item.distanceKm} km` : ''
+    ].filter(Boolean).join(' · ');
+    return `
+      <div class="watch-suggest-banner">
+        <div>
+          <div style="font-weight:700; font-size:13.5px;">
+            ⌚ ${isPair
+              ? (lang() === 'en' ? 'Matching watch workout found (Strava)' : 'Našla sa zhodná aktivita z hodiniek (Strava)')
+              : (lang() === 'en' ? 'New watch activity detected (Strava)' : 'Nová aktivita z hodiniek (Strava)')}
+          </div>
+          <div class="small muted tabular" style="margin-top:2px;">
+            <strong>${esc(item.title)}</strong> · ${esc(meta)}
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary btn-sm" data-action="accept-watch-suggestion" data-ext-id="${esc(item.externalId)}">
+            ${isPair ? (lang() === 'en' ? 'Pair & merge' : 'Spárovať s tréningom') : (lang() === 'en' ? 'Add to history' : 'Pridať do histórie')}
+          </button>
+          <button class="icon-circle" style="width:30px;height:30px;font-size:12px;" data-action="dismiss-watch-suggestion" data-ext-id="${esc(item.externalId)}" title="${lang() === 'en' ? 'Dismiss' : 'Zavrieť'}">✕</button>
+        </div>
+      </div>
+    `;
+  }
+
+  async function enrichStravaActivity(a) {
+    if (!a || !a.stravaId) return a;
+    try {
+      const dRes = await fetch(`/api/strava/activity-details?id=${encodeURIComponent(a.stravaId)}`);
+      if (dRes.ok) {
+        const det = await dRes.json();
+        return {
+          ...a,
+          calories: det.calories || a.calories,
+          avgHr: det.avgHr || a.avgHr,
+          maxHr: det.maxHr || a.maxHr,
+          minHr: det.minHr || null,
+          hrSamples: det.hrSamples && det.hrSamples.length ? det.hrSamples : null,
+          watchSource: det.deviceName || a.watchSource || 'Strava'
+        };
+      }
+    } catch {}
+    return a;
+  }
+
+  async function checkStravaSuggestions() {
+    if (!serverConfig.stravaConnected || STORE.getIsDemo()) return;
+    try {
+      const res = await fetch('/api/strava/activities');
+      if (!res.ok) return;
+      const json = await res.json();
+      const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+      const TWO_HALF_HOURS = 2.5 * 60 * 60 * 1000;
+      const fresh = (json.activities || []).filter((a) => {
+        const ts = new Date(a.startedAt).getTime();
+        if (Number.isNaN(ts) || ts < cutoff) return false;
+        if (dismissedWatchIds.has(a.externalId)) return false;
+        if ((state.workouts || []).some((w) => w.externalId === a.externalId)) return false;
+        return true;
+      }).map((a) => {
+        const ts = new Date(a.startedAt).getTime();
+        const match = (state.workouts || []).find((w) => Math.abs(new Date(w.startedAt).getTime() - ts) <= TWO_HALF_HOURS && w.source !== 'watch');
+        return { ...a, _matchedWorkout: match ? match.id : null };
+      });
+      pendingWatchSuggestions = fresh;
+      if (fresh.length) render();
+    } catch {}
+  }
+
   function renderProgressTab() {
     return `
       <div style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -957,6 +1160,23 @@
       }
     });
 
+    // Aggregate Heart Rate Zones Z1–Z5 for the selected period
+    const zoneMins = [0, 0, 0, 0, 0];
+    inPeriod.forEach((w) => {
+      const zArr = Array.isArray(w.hrZones) ? w.hrZones : STORE.computeHrZones(w.hrSamples, w.avgHr, w.maxHr, w.durationMin);
+      if (zArr) {
+        zArr.forEach((z, idx) => { zoneMins[idx] += Number(z.min) || 0; });
+      }
+    });
+    const totalZoneMin = zoneMins.reduce((s, m) => s + m, 0);
+    const aggZones = totalZoneMin > 0
+      ? zoneMins.map((m, idx) => ({ zone: idx + 1, min: m, pct: Math.round((m / totalZoneMin) * 100) }))
+      : null;
+
+    const hrMaxItems = inPeriod.filter((w) => w.maxHr);
+    const peakHr = hrMaxItems.length ? Math.max(...hrMaxItems.map((w) => w.maxHr)) : null;
+    const totalDistKm = Math.round(inPeriod.reduce((s, w) => s + (Number(w.distanceKm) || 0), 0) * 10) / 10;
+
     return `
       <div style="margin-bottom:14px;">
         <div class="segment segment-full" style="margin-bottom:10px;">
@@ -974,16 +1194,28 @@
         ` : ''}
       </div>
 
-      ${heatmapCard}
-
       <div class="grid-3" style="margin-bottom:14px;">
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiWorkouts'))}</div><div class="kpi-val">${totalWorkouts}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiMinutes'))}</div><div class="kpi-val">${totalMin}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiCalories'))}</div><div class="kpi-val">${totalCal}</div></div>
-        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiAvgHr'))}</div><div class="kpi-val">${avgHr ? `${avgHr}` : '—'}</div></div>
-        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiHomeGym'))}</div><div class="kpi-val">${homeCount} / ${gymCount}</div></div>
+        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiAvgHr'))}</div><div class="kpi-val">${avgHr ? `${avgHr}` : '—'}${peakHr ? ` <span class="soft small" style="font-size:12px;">/ ${peakHr}</span>` : ''}</div></div>
+        <div class="kpi-card"><div class="kpi-lbl">${totalDistKm > 0 ? (lang() === 'en' ? 'Distance' : 'Vzdialenosť') : esc(t('kpiHomeGym'))}</div><div class="kpi-val">${totalDistKm > 0 ? `${totalDistKm} km` : `${homeCount} / ${gymCount}`}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiLongestStreak'))}</div><div class="kpi-val">${weekly.longestWeeks} ${esc(t('weeksInRow'))}</div></div>
       </div>
+
+      ${heatmapCard}
+
+      <section class="card">
+        <div class="cal-header">
+          <h3 style="font-size:17px;">❤ ${lang() === 'en' ? 'Heart Rate Zones (Z1–Z5)' : 'Tepové zóny (Z1–Z5)'}</h3>
+          ${avgHr ? `<span class="badge badge-accent tabular">Ø ${avgHr} bpm${peakHr ? ` · max ${peakHr}` : ''}</span>` : ''}
+        </div>
+        ${aggZones ? renderHrZonesBlock(aggZones, false) : `
+          <div class="soft small">${lang() === 'en' ? 'Connect Strava or import a watch file (.tcx / .gpx) to see your Z1–Z5 heart rate zones.' : 'Pripoj Stravu alebo importuj súbor z hodiniek (.tcx / .gpx) a zobrazia sa tvoje tepové zóny Z1–Z5.'}</div>
+        `}
+      </section>
+
+      ${renderTrendChartSvg(inPeriod)}
 
       <section class="card">
         <div class="title-with-info" style="margin-bottom:10px;">
@@ -1078,45 +1310,90 @@
         const isOpen = expandedHistoryIds.has(w.id);
         const d = new Date(w.startedAt);
         const dateFmt = `${d.getDate()}. ${d.getMonth() + 1}. ${d.getFullYear()} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const wZones = Array.isArray(w.hrZones) ? w.hrZones : STORE.computeHrZones(w.hrSamples, w.avgHr, w.maxHr, w.durationMin);
+        const volKg = computeWorkoutVolume(w);
+        const fourthVal = w.distanceKm
+          ? `${w.distanceKm} km`
+          : (volKg > 0 ? `${volKg} kg` : `${(w.exercises || []).length} ${lang() === 'en' ? 'ex.' : 'cv.'}`);
+        const fourthLbl = w.distanceKm
+          ? (w.avgPace ? formatPace(w.avgPace) : (lang() === 'en' ? 'Distance' : 'Vzdialenosť'))
+          : (volKg > 0 ? (lang() === 'en' ? 'Volume' : 'Objem') : (lang() === 'en' ? 'Exercises' : 'Cviky'));
+        const extraMeta = [
+          w.distanceKm ? `📍 ${w.distanceKm} km` : '',
+          w.avgPace ? `⚡ ${formatPace(w.avgPace)}` : '',
+          w.elevationGain ? `⛰ +${w.elevationGain} m` : '',
+          w.avgCadence ? `👟 ${w.avgCadence} spm` : ''
+        ].filter(Boolean);
+
         return `
-          <div class="card" style="padding:15px 17px; margin-bottom:10px;">
+          <div class="history-card">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; cursor:pointer;" data-action="toggle-history-item" data-id="${esc(w.id)}">
-              <div>
-                <div class="soft small tabular" style="margin-bottom:3px;">${esc(dateFmt)}</div>
-                <div style="font-weight:700; font-size:15.5px;">${esc(loc(w.title))}</div>
-                <div class="chips-wrap" style="margin-top:8px;">
-                  <span class="badge">${esc(w.env === 'gym' ? t('envGym') : w.env === 'home' ? t('envHome') : t('envOther'))}</span>
-                  <span class="badge tabular">⏱ ${w.durationMin} min</span>
-                  <span class="badge tabular">🔥 ${w.calories || 0} kcal</span>
-                  ${w.avgHr ? `<span class="badge tabular">❤ ${w.avgHr} bpm</span>` : ''}
-                  ${w.sauna && w.sauna.cycles && w.sauna.cycles.length ? `<span class="badge badge-amber">♨ ${esc(t('saunaBadge'))} · ${w.sauna.cycles.length}×</span>` : ''}
-                  ${w.source === 'merged' ? `<span class="badge badge-accent">${esc(t('mergedBadge'))}${w.watchSource ? ` · ${esc(w.watchSource)}` : ''}</span>` : ''}
-                  ${w.source === 'watch' ? `<span class="badge badge-amber">${esc(t('watchOnlyBadge'))}</span>` : ''}
+              <div style="min-width:0; flex:1;">
+                <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:4px;">
+                  <span class="badge badge-accent">${esc(w.env === 'gym' ? t('envGym') : w.env === 'home' ? t('envHome') : (w.sportType || t('envOther')))}</span>
+                  ${w.source === 'merged' ? `<span class="badge badge-accent">⌚ ${esc(t('mergedBadge'))}${w.watchSource ? ` · ${esc(w.watchSource)}` : ''}</span>` : ''}
+                  ${w.source === 'watch' ? `<span class="badge badge-amber">⌚ ${esc(w.watchSource || t('watchOnlyBadge'))}</span>` : ''}
+                  ${w.sauna && w.sauna.cycles && w.sauna.cycles.length ? `<span class="badge badge-amber">♨ ${w.sauna.cycles.length}×</span>` : ''}
+                  <span class="soft small tabular">${esc(dateFmt)}</span>
                 </div>
+                <div style="font-weight:700; font-size:16.5px;">${esc(loc(w.title))}</div>
               </div>
-              <button class="icon-circle" type="button">${isOpen ? '▴' : '▾'}</button>
+              <button class="icon-circle" type="button" style="flex-shrink:0;">${isOpen ? '▴' : '▾'}</button>
             </div>
+
+            <div class="history-metrics" style="cursor:pointer;" data-action="toggle-history-item" data-id="${esc(w.id)}">
+              <div>
+                <div class="history-metric-val">${w.durationMin} min</div>
+                <div class="history-metric-lbl">${esc(t('kpiMinutes'))}</div>
+              </div>
+              <div>
+                <div class="history-metric-val">${w.calories || 0} kcal</div>
+                <div class="history-metric-lbl">${esc(t('kpiCalories'))}</div>
+              </div>
+              <div>
+                <div class="history-metric-val">${w.avgHr ? `${w.avgHr} bpm` : '—'}</div>
+                <div class="history-metric-lbl">${w.maxHr ? `max ${w.maxHr} bpm` : esc(t('kpiAvgHr'))}</div>
+              </div>
+              <div>
+                <div class="history-metric-val">${esc(fourthVal)}</div>
+                <div class="history-metric-lbl">${esc(fourthLbl)}</div>
+              </div>
+            </div>
+
+            ${wZones && !isOpen ? renderHrZonesBlock(wZones, true) : ''}
 
             ${isOpen ? `
               <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
-                <div class="soft small" style="font-weight:600; margin-bottom:8px;">${esc(t('historyExercises'))}</div>
-                ${(w.exercises || []).length === 0 ? `<div class="soft small">${esc(t('historyNoExercises'))}</div>` : (w.exercises || []).map((it) => {
-                  const exObj = BRAIN.getExerciseById(it.id);
-                  const name = exObj ? loc(exObj.name) : it.id;
-                  const setsTxt = (it.sets || []).map((s) => s.weight ? `${s.weight}kg×${s.reps}` : (s.durationSec ? `${s.durationSec}s` : `${s.reps}×`)).join(' · ');
-                  const feelLbl = it.feel === 'easy' ? t('feelEasy') : it.feel === 'hard' ? t('feelHard') : it.feel === 'ok' ? t('feelJustRight') : '';
-                  return `
-                    <div class="ex-list-item" style="background:var(--bg-soft); padding:9px 12px;">
-                      <div class="ex-list-head">
-                        <div>
-                          <div class="ex-name" style="font-size:13.5px;">${esc(name)}</div>
-                          <div class="ex-meta tabular">${esc(setsTxt)}</div>
+                ${extraMeta.length ? `<div class="chips-wrap" style="margin-bottom:10px;">${extraMeta.map((m) => `<span class="badge tabular">${esc(m)}</span>`).join('')}</div>` : ''}
+                ${w.hrSamples && w.hrSamples.length >= 3 ? renderHrSparklineSvg(w.hrSamples, w.minHr, w.avgHr, w.maxHr) : ''}
+                ${wZones ? `
+                  <div style="margin-top:12px;">
+                    <div class="soft small" style="font-weight:600; margin-bottom:4px;">❤ ${lang() === 'en' ? 'Heart Rate Zones' : 'Tepové zóny'}</div>
+                    ${renderHrZonesBlock(wZones, false)}
+                  </div>
+                ` : ''}
+                ${(w.exercises || []).length > 0 ? `
+                  <div style="margin-top:14px;">
+                    <div class="soft small" style="font-weight:600; margin-bottom:8px;">${esc(t('historyExercises'))}</div>
+                    ${(w.exercises || []).map((it) => {
+                      const exObj = BRAIN.getExerciseById(it.id);
+                      const name = exObj ? loc(exObj.name) : it.id;
+                      const setsTxt = (it.sets || []).map((s) => s.weight ? `${s.weight}kg×${s.reps}` : (s.durationSec ? `${s.durationSec}s` : `${s.reps}×`)).join(' · ');
+                      const feelLbl = it.feel === 'easy' ? t('feelEasy') : it.feel === 'hard' ? t('feelHard') : it.feel === 'ok' ? t('feelJustRight') : '';
+                      return `
+                        <div class="ex-list-item" style="background:var(--bg-soft); padding:9px 12px;">
+                          <div class="ex-list-head">
+                            <div>
+                              <div class="ex-name" style="font-size:13.5px;">${esc(name)}</div>
+                              <div class="ex-meta tabular">${esc(setsTxt)}</div>
+                            </div>
+                            ${feelLbl ? `<span class="badge badge-amber">${esc(feelLbl)}</span>` : ''}
+                          </div>
                         </div>
-                        ${feelLbl ? `<span class="badge badge-amber">${esc(feelLbl)}</span>` : ''}
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
+                      `;
+                    }).join('')}
+                  </div>
+                ` : (!wZones ? `<div class="soft small">${esc(t('historyNoExercises'))}</div>` : '')}
                 ${w.sauna && w.sauna.cycles && w.sauna.cycles.length ? `
                   <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
                     <div class="soft small" style="font-weight:600; margin-bottom:6px;">♨ ${esc(t('historySauna'))} (${esc(t('sauna_' + (w.sauna.type || 'finnish')))})</div>
@@ -1130,7 +1407,7 @@
                     `).join('')}
                   </div>
                 ` : ''}
-                <div style="margin-top:10px; display:flex; justify-content:flex-end;">
+                <div style="margin-top:12px; display:flex; justify-content:flex-end;">
                   <button class="btn btn-danger btn-sm" data-action="delete-history-item" data-id="${esc(w.id)}">${esc(t('historyDelete'))}</button>
                 </div>
               </div>
@@ -2397,17 +2674,39 @@
         render();
       } else if (act === 'sync-strava') {
         try {
+          showToast(lang() === 'en' ? 'Syncing Strava & heart rate streams...' : 'Synchronizujem Stravu a tepové dáta...');
           const res = await fetch('/api/strava/activities');
           const json = await res.json();
           let merged = 0; let added = 0;
-          (json.activities || []).forEach((a) => {
-            const r = STORE.smartMergeWatchSession(state, { ...a, watchSource: 'Strava' });
+          const items = json.activities || [];
+          let enrichedCount = 0;
+          for (const raw of items) {
+            const exists = raw.externalId && state.workouts.some((w) => w.externalId === raw.externalId);
+            const item = (!exists && enrichedCount < 6) ? (enrichedCount++, await enrichStravaActivity(raw)) : raw;
+            const r = STORE.smartMergeWatchSession(state, { ...item, watchSource: item.watchSource || 'Strava' });
             if (r.merged) merged++; else if (r.added) added++;
-          });
+          }
+          pendingWatchSuggestions = [];
           await persist();
           showToast(merged > 0 ? t('toastMerged') : `${t('toastImported')} ${added}`);
           render();
         } catch { showToast('Strava sync failed'); }
+      } else if (act === 'accept-watch-suggestion') {
+        const extId = actEl.dataset.extId;
+        const found = pendingWatchSuggestions.find((x) => x.externalId === extId);
+        if (found) {
+          const enriched = await enrichStravaActivity(found);
+          const r = STORE.smartMergeWatchSession(state, { ...enriched, watchSource: enriched.watchSource || 'Strava' });
+          pendingWatchSuggestions = pendingWatchSuggestions.filter((x) => x.externalId !== extId);
+          await persist();
+          showToast(r.merged ? t('toastMerged') : `${t('toastImported')} 1`);
+          render();
+        }
+      } else if (act === 'dismiss-watch-suggestion') {
+        const extId = actEl.dataset.extId;
+        if (extId) dismissedWatchIds.add(extId);
+        pendingWatchSuggestions = pendingWatchSuggestions.filter((x) => x.externalId !== extId);
+        render();
       } else if (act === 'close-modal') {
         modal = null;
         renderModal();
@@ -2714,6 +3013,10 @@
         refreshProposed();
         showToast(t('toastWorkoutSaved'));
         render();
+        if (serverConfig.stravaConnected) {
+          checkStravaSuggestions();
+          setTimeout(() => checkStravaSuggestions(), 12000);
+        }
       }
       return;
     }
@@ -2918,7 +3221,10 @@
     } else {
       screen = 'welcome';
     }
-    if (screen === 'app') refreshProposed();
+    if (screen === 'app') {
+      refreshProposed();
+      checkStravaSuggestions();
+    }
     render();
 
     if (notice === 'google_connected' && serverConfig.googleConnected) {

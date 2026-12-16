@@ -328,20 +328,66 @@ async function handleApi(req, res, urlObj) {
         headers: { Authorization: `Bearer ${session.strava.access_token}` }
       });
       const items = await actRes.json();
-      const mapped = (Array.isArray(items) ? items : []).map((a) => ({
-        externalId: `strava_${a.id}`,
-        source: 'strava',
-        title: a.name,
-        sportType: a.sport_type || a.type || 'Workout',
-        startedAt: a.start_date,
-        durationMin: Math.round((a.moving_time || a.elapsed_time || 0) / 60),
-        calories: a.calories ? Math.round(a.calories) : Math.round(((a.moving_time || 0) / 60) * 6.5),
-        avgHr: a.average_heartrate ? Math.round(a.average_heartrate) : null,
-        maxHr: a.max_heartrate ? Math.round(a.max_heartrate) : null
-      }));
+      const mapped = (Array.isArray(items) ? items : []).map((a) => {
+        const durSec = a.moving_time || a.elapsed_time || 0;
+        const distKm = a.distance ? Math.round((a.distance / 1000) * 100) / 100 : null;
+        const avgPace = distKm && distKm > 0.2 ? Math.round(((durSec / 60) / distKm) * 100) / 100 : null;
+        return {
+          externalId: `strava_${a.id}`,
+          stravaId: a.id,
+          source: 'strava',
+          watchSource: a.device_name || 'Strava',
+          title: a.name,
+          sportType: a.sport_type || a.type || 'Workout',
+          startedAt: a.start_date,
+          durationMin: Math.max(1, Math.round(durSec / 60)),
+          calories: a.calories ? Math.round(a.calories) : (a.kilojoules ? Math.round(a.kilojoules * 0.239) : Math.round((durSec / 60) * 6.5)),
+          avgHr: a.average_heartrate ? Math.round(a.average_heartrate) : null,
+          maxHr: a.max_heartrate ? Math.round(a.max_heartrate) : null,
+          distanceKm: distKm,
+          elevationGain: a.total_elevation_gain ? Math.round(a.total_elevation_gain) : null,
+          avgCadence: a.average_cadence ? Math.round(a.average_cadence) : null,
+          avgPace,
+          sufferScore: a.suffer_score || null
+        };
+      });
       return sendJson(res, 200, { activities: mapped });
     } catch (err) {
       return sendJson(res, 500, { error: 'Failed to load Strava activities' });
+    }
+  }
+
+  if (pathname === '/api/strava/activity-details' && req.method === 'GET') {
+    if (!session.strava?.access_token) return sendJson(res, 401, { error: 'Strava not connected' });
+    const id = urlObj.searchParams.get('id');
+    if (!id) return sendJson(res, 400, { error: 'Missing activity id' });
+    try {
+      const headers = { Authorization: `Bearer ${session.strava.access_token}` };
+      const [detRes, strRes] = await Promise.all([
+        fetch(`https://www.strava.com/api/v3/activities/${encodeURIComponent(id)}`, { headers }),
+        fetch(`https://www.strava.com/api/v3/activities/${encodeURIComponent(id)}/streams?keys=heartrate,time&key_by_type=true`, { headers })
+      ]);
+      const det = detRes.ok ? await detRes.json() : {};
+      const streams = strRes.ok ? await strRes.json() : {};
+      const rawHr = Array.isArray(streams?.heartrate?.data) ? streams.heartrate.data.filter((n) => Number.isFinite(n) && n > 30) : [];
+      // Downsample HR curve to ~40 points for clean SVG sparkline
+      let hrSamples = [];
+      if (rawHr.length > 0) {
+        const step = Math.max(1, Math.floor(rawHr.length / 40));
+        for (let i = 0; i < rawHr.length; i += step) hrSamples.push(Math.round(rawHr[i]));
+      }
+      const minHr = rawHr.length ? Math.round(Math.min(...rawHr)) : null;
+      return sendJson(res, 200, {
+        calories: det.calories ? Math.round(det.calories) : null,
+        avgHr: det.average_heartrate ? Math.round(det.average_heartrate) : null,
+        maxHr: det.max_heartrate ? Math.round(det.max_heartrate) : null,
+        minHr,
+        hrSamples,
+        rawHrCount: rawHr.length,
+        deviceName: det.device_name || null
+      });
+    } catch (err) {
+      return sendJson(res, 500, { error: 'Failed to load Strava details' });
     }
   }
 
