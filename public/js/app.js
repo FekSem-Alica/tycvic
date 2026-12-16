@@ -880,6 +880,11 @@
     return { start, end };
   }
 
+  function toLocalDateKey(d) {
+    const dt = d instanceof Date ? d : new Date(d);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+
   function formatDuration(mins) {
     const total = Math.max(0, Math.round(Number(mins) || 0));
     if (total < 60) return `${total} min`;
@@ -1187,7 +1192,7 @@
       for (let i = 0; i < 7; i++) {
         const dt = new Date(wkStart);
         dt.setDate(dt.getDate() + i);
-        dayDates.push(dt.toISOString().slice(0, 10));
+        dayDates.push(toLocalDateKey(dt));
       }
       inPeriod.forEach((w) => {
         const idx = (new Date(w.startedAt).getDay() + 6) % 7;
@@ -1198,7 +1203,7 @@
         <section class="card">
           <div class="cal-header">
             <h3 style="font-size:17px;">${esc(t('weekHeatmapTitle'))}</h3>
-            <span class="badge badge-accent tabular">${totalWorkouts}/${adaptive.weeklyGoal} · ${totalMin} min</span>
+            <span class="badge badge-accent tabular">${lang() === 'en' ? 'Goal' : 'Cieľ'}: ${totalWorkouts}/${adaptive.weeklyGoal} · ${formatDuration(totalMin)}</span>
           </div>
           <div class="bar-heatmap cols-7">
             ${dayMins.map((m, i) => {
@@ -1224,7 +1229,7 @@
       const daysInMonth = new Date(year, month + 1, 0).getDate();
       const dayMap = new Map();
       inPeriod.forEach((w) => {
-        const key = w.startedAt.slice(0, 10);
+        const key = toLocalDateKey(w.startedAt);
         if (!dayMap.has(key)) dayMap.set(key, []);
         dayMap.get(key).push(w);
       });
@@ -1377,8 +1382,8 @@
       <div class="kpi-grid" style="margin-bottom:14px;">
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiWorkouts'))}</div><div class="kpi-val">${totalWorkouts}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiMinutes'))}</div><div class="kpi-val">${formatDuration(totalMin)}</div></div>
-        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiCalories'))}</div><div class="kpi-val">${totalCal}</div></div>
-        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiAvgHr'))}</div><div class="kpi-val">${avgHr ? `${avgHr}` : '—'}${peakHr ? ` <span class="soft small" style="font-size:12px;">/ ${peakHr}</span>` : ''}</div></div>
+        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiCalories'))}</div><div class="kpi-val">${totalCal} <span class="soft small" style="font-size:12px;">kcal</span></div></div>
+        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiAvgHr'))}</div><div class="kpi-val">${avgHr ? `${avgHr}` : '—'}${peakHr ? `<span class="soft small" style="font-size:12px;"> / ${peakHr}</span>` : ''}${avgHr ? ` <span class="soft small" style="font-size:12px;">bpm</span>` : ''}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${totalDistKm > 0 ? (lang() === 'en' ? 'Distance' : 'Vzdialenosť') : esc(t('kpiHomeGym'))}</div><div class="kpi-val">${totalDistKm > 0 ? `${totalDistKm} km` : `${homeCount} / ${gymCount}`}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiLongestStreak'))}</div><div class="kpi-val">${weekly.longestWeeks} ${esc(t('weeksInRow'))}</div></div>
       </div>
@@ -1438,7 +1443,7 @@
 
   function renderSelectedDayBox(allWorkouts) {
     if (!selectedCalDate) return '';
-    const items = allWorkouts.filter((w) => w.startedAt.slice(0, 10) === selectedCalDate);
+    const items = allWorkouts.filter((w) => toLocalDateKey(w.startedAt) === selectedCalDate);
     return `
       <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
