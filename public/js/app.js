@@ -2881,6 +2881,14 @@
     } catch {}
 
     state = await STORE.load();
+    const urlParams = new URLSearchParams(window.location.search);
+    const notice = urlParams.get('notice');
+    if (notice) {
+      urlParams.delete('notice');
+      const cleanUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '') + window.location.hash;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+
     if (serverConfig.googleConnected) {
       try {
         const syncRes = await fetch('/api/drive/sync');
@@ -2892,10 +2900,27 @@
           }
         }
       } catch {}
+      if (!state.profile.name && serverConfig.googleUser?.name) {
+        state.profile.name = serverConfig.googleUser.name.split(' ')[0];
+      }
     }
-    screen = state.profile.onboarded ? 'app' : 'welcome';
+
+    if (state.profile.onboarded) {
+      screen = 'app';
+    } else if (serverConfig.googleConnected) {
+      screen = 'profile';
+    } else {
+      screen = 'welcome';
+    }
     if (screen === 'app') refreshProposed();
     render();
+
+    if (notice === 'google_connected' && serverConfig.googleConnected) {
+      const email = serverConfig.googleUser?.email || '';
+      showToast(state.lang === 'en' ? `Signed in with Google${email ? ' (' + email + ')' : ''}` : `Prihlásené cez Google${email ? ' (' + email + ')' : ''}`);
+    } else if (notice === 'google_auth_failed' || (notice === 'google_connected' && !serverConfig.googleConnected)) {
+      showToast(state.lang === 'en' ? 'Google sign-in failed. Please try again.' : 'Prihlásenie cez Google sa nepodarilo. Skús znova.');
+    }
   }
 
   init();

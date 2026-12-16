@@ -181,10 +181,20 @@ async function handleApi(req, res, urlObj) {
         })
       });
       const tokens = await tokenRes.json();
+      if (!tokenRes.ok || !tokens.access_token) {
+        console.error('Google OAuth token exchange failed:', tokens);
+        res.writeHead(302, { Location: '/?notice=google_auth_failed' });
+        return res.end();
+      }
       const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
         headers: { Authorization: `Bearer ${tokens.access_token}` }
       });
       const user = await userRes.json();
+      if (!userRes.ok) {
+        console.error('Google OAuth userinfo failed:', user);
+        res.writeHead(302, { Location: '/?notice=google_auth_failed' });
+        return res.end();
+      }
       session.google = {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
@@ -193,6 +203,7 @@ async function handleApi(req, res, urlObj) {
       res.writeHead(302, { Location: '/?notice=google_connected' });
       return res.end();
     } catch (err) {
+      console.error('Google OAuth callback error:', err);
       res.writeHead(302, { Location: '/?notice=google_auth_failed' });
       return res.end();
     }
