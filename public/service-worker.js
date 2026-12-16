@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tycvic-v23';
+const CACHE_NAME = 'tycvic-v24';
 const ASSETS = [
   './',
   './index.html',
@@ -11,7 +11,7 @@ const ASSETS = [
   './js/store.js?v=18',
   './js/brain.js?v=18',
   './js/audio.js?v=11',
-  './js/app.js?v=21',
+  './js/app.js?v=24',
   './data/exercises.json?v=11'
 ];
 

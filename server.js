@@ -150,6 +150,41 @@ function isStravaConfigured() {
   return Boolean(process.env.STRAVA_CLIENT_ID && process.env.STRAVA_CLIENT_SECRET);
 }
 
+function isFitbitConfigured() {
+  return Boolean(process.env.FITBIT_CLIENT_ID && process.env.FITBIT_CLIENT_SECRET);
+}
+
+async function ensureValidFitbitToken(session) {
+  if (!session.fitbit?.access_token) return null;
+  const now = Date.now();
+  if (session.fitbit.expires_at && now < session.fitbit.expires_at - 60000) {
+    return session.fitbit.access_token;
+  }
+  if (!session.fitbit.refresh_token || !isFitbitConfigured()) return session.fitbit.access_token;
+  try {
+    const basic = Buffer.from(`${process.env.FITBIT_CLIENT_ID}:${process.env.FITBIT_CLIENT_SECRET}`).toString('base64');
+    const res = await fetch('https://api.fitbit.com/oauth2/token', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basic}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: session.fitbit.refresh_token
+      })
+    });
+    const data = await res.json();
+    if (res.ok && data.access_token) {
+      session.fitbit.access_token = data.access_token;
+      session.fitbit.refresh_token = data.refresh_token || session.fitbit.refresh_token;
+      session.fitbit.expires_at = Date.now() + ((data.expires_in || 28800) * 1000);
+      saveSessions();
+    }
+  } catch {}
+  return session.fitbit.access_token;
+}
+
 async function ensureDriveFolder(accessToken) {
   const q = encodeURIComponent("name='TyCvic' and mimeType='application/vnd.google-apps.folder' and trashed=false");
   const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
@@ -181,10 +216,12 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, {
       googleConfigured: isGoogleConfigured(),
       stravaConfigured: isStravaConfigured(),
+      fitbitConfigured: isFitbitConfigured(),
       googleConnected: Boolean(session.google?.access_token),
       googleUser: session.google?.user || null,
       stravaConnected: Boolean(session.strava?.access_token),
-      stravaAthlete: session.strava?.athlete || null
+      stravaAthlete: session.strava?.athlete || null,
+      fitbitConnected: Boolean(session.fitbit?.access_token)
     });
   }
 
@@ -442,9 +479,126 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
+  // Fitbit / Google Pixel Watch OAuth
+  if (pathname === '/auth/fitbit' && req.method === 'GET') {
+    if (!isFitbitConfigured()) {
+      res.writeHead(302, { Location: '/?notice=fitbit_not_configured' });
+      return res.end();
+    }
+    const redirectUri = process.env.FITBIT_REDIRECT_URI || `${getBaseUrl(req)}/auth/fitbit/callback`;
+    const authUrl = new URL('https://www.fitbit.com/oauth2/authorize');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', process.env.FITBIT_CLIENT_ID);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('scope', 'activity heartrate weight profile');
+    res.writeHead(302, { Location: authUrl.toString() });
+    return res.end();
+  }
+
+  if (pathname === '/auth/fitbit/callback' && req.method === 'GET') {
+    const code = urlObj.searchParams.get('code');
+    if (!code || !isFitbitConfigured()) {
+      res.writeHead(302, { Location: '/?notice=fitbit_auth_failed' });
+      return res.end();
+    }
+    try {
+      const redirectUri = process.env.FITBIT_REDIRECT_URI || `${getBaseUrl(req)}/auth/fitbit/callback`;
+      const basic = Buffer.from(`${process.env.FITBIT_CLIENT_ID}:${process.env.FITBIT_CLIENT_SECRET}`).toString('base64');
+      const tokenRes = await fetch('https://api.fitbit.com/oauth2/token', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basic}`,
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: new URLSearchParams({
+          client_id: process.env.FITBIT_CLIENT_ID,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+          code
+        })
+      });
+      const data = await tokenRes.json();
+      if (!tokenRes.ok || !data.access_token) {
+        console.error('Fitbit OAuth token failed:', data);
+        res.writeHead(302, { Location: '/?notice=fitbit_auth_failed' });
+        return res.end();
+      }
+      session.fitbit = {
+        access_token: data.access_token,
+        refresh_token: data.refresh_token || null,
+        expires_at: Date.now() + ((data.expires_in || 28800) * 1000),
+        user_id: data.user_id || null
+      };
+      saveSessions();
+      res.writeHead(302, { Location: '/?notice=fitbit_connected' });
+      return res.end();
+    } catch (err) {
+      console.error('Fitbit OAuth callback error:', err);
+      res.writeHead(302, { Location: '/?notice=fitbit_auth_failed' });
+      return res.end();
+    }
+  }
+
+  if (pathname === '/api/fitbit/activities' && req.method === 'GET') {
+    const token = await ensureValidFitbitToken(session);
+    if (!token) return sendJson(res, 401, { error: 'Fitbit not connected' });
+    try {
+      const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      const actRes = await fetch(`https://api.fitbit.com/1/user/-/activities/list.json?beforeDate=${tomorrow}&sort=desc&limit=20&offset=0`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await actRes.json();
+      const items = Array.isArray(data.activities) ? data.activities : [];
+      const mapped = items.map((a) => {
+        const durMin = Math.max(1, Math.round((a.activeDuration || a.duration || 0) / 60000));
+        const distKm = a.distance ? Math.round((a.distanceUnit === 'Mile' ? a.distance * 1.60934 : a.distance) * 100) / 100 : null;
+        const avgPace = distKm && distKm > 0.2 ? Math.round((durMin / distKm) * 100) / 100 : null;
+        const fZones = Array.isArray(a.heartRateZones) ? a.heartRateZones : [];
+        let hrZones = null;
+        if (fZones.length) {
+          const getM = (namePart) => {
+            const z = fZones.find((x) => String(x.name || '').toLowerCase().includes(namePart));
+            return z ? Math.round(z.minutes || 0) : 0;
+          };
+          const z1 = getM('out of range');
+          const z2 = getM('fat burn');
+          const z3 = Math.round(getM('cardio') * 0.55);
+          const z4 = Math.round(getM('cardio') * 0.45);
+          const z5 = getM('peak');
+          const tot = Math.max(1, z1 + z2 + z3 + z4 + z5);
+          if (z1 + z2 + z3 + z4 + z5 > 0) {
+            hrZones = [z1, z2, z3, z4, z5].map((m, idx) => ({ zone: idx + 1, min: m, pct: Math.round((m / tot) * 100) }));
+          }
+        }
+        return {
+          externalId: `fitbit_${a.logId}`,
+          source: 'fitbit',
+          watchSource: (a.source && a.source.name) ? a.source.name : 'Google Pixel Watch / Fitbit',
+          title: a.activityName || 'Fitbit Activity',
+          sportType: a.activityName || 'Workout',
+          startedAt: a.startTime,
+          durationMin: durMin,
+          calories: Math.round(a.calories || durMin * 6.2),
+          avgHr: a.averageHeartRate ? Math.round(a.averageHeartRate) : null,
+          maxHr: null,
+          hrZones,
+          distanceKm: distKm,
+          avgPace,
+          steps: a.steps || null,
+          zoneMinutes: a.activeZoneMinutes?.totalMinutes || null,
+          elevationGain: a.elevationGain ? Math.round(a.elevationGain) : null
+        };
+      });
+      return sendJson(res, 200, { activities: mapped });
+    } catch (err) {
+      return sendJson(res, 500, { error: 'Failed to load Fitbit activities' });
+    }
+  }
+
   if (pathname === '/auth/logout' && req.method === 'POST') {
     session.google = null;
     session.strava = null;
+    session.fitbit = null;
     saveSessions();
     return sendJson(res, 200, { ok: true });
   }

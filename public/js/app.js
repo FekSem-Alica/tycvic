@@ -4,7 +4,7 @@
   const { TYCVIC_I18N: I18N, TYCVIC_ANIMATIONS: ANIMS, TYCVIC_BODYMAP: BODYMAP, TYCVIC_STORE: STORE, TYCVIC_BRAIN: BRAIN, TYCVIC_AUDIO: AUDIO } = window;
 
   let state = null;
-  let serverConfig = { googleConfigured: false, stravaConfigured: false, googleConnected: false, stravaConnected: false };
+  let serverConfig = { googleConfigured: false, stravaConfigured: false, fitbitConfigured: false, googleConnected: false, stravaConnected: false, fitbitConnected: false };
 
   let screen = 'welcome'; // 'welcome' | 'profile' | 'app'
   let activeTab = 'workout'; // 'workout' | 'plans' | 'exercises' | 'progress' | 'profile'
@@ -1111,14 +1111,22 @@
   }
 
   async function checkStravaSuggestions() {
-    if (!serverConfig.stravaConnected || STORE.getIsDemo()) return;
+    if (STORE.getIsDemo()) return;
+    const sources = [];
+    if (serverConfig.fitbitConnected) sources.push('/api/fitbit/activities');
+    if (serverConfig.stravaConnected) sources.push('/api/strava/activities');
+    if (!sources.length) return;
     try {
-      const res = await fetch('/api/strava/activities');
-      if (!res.ok) return;
-      const json = await res.json();
       const cutoff = Date.now() - 48 * 60 * 60 * 1000;
       const TWO_HALF_HOURS = 2.5 * 60 * 60 * 1000;
-      const fresh = (json.activities || []).filter((a) => {
+      const allFound = [];
+      for (const ep of sources) {
+        const res = await fetch(ep);
+        if (!res.ok) continue;
+        const json = await res.json();
+        (json.activities || []).forEach((a) => allFound.push(a));
+      }
+      const fresh = allFound.filter((a) => {
         const ts = new Date(a.startedAt).getTime();
         if (Number.isNaN(ts) || ts < cutoff) return false;
         if (dismissedWatchIds.has(a.externalId)) return false;
@@ -1437,6 +1445,11 @@
             serverConfig.stravaConnected
               ? `<button class="btn btn-primary btn-sm" data-action="sync-strava">${esc(t('watchStravaSync'))}</button>`
               : `<a class="btn btn-primary btn-sm" href="/auth/strava" style="text-decoration:none;">${esc(t('watchStravaBtn'))}</a>`
+          ) : ''}
+          ${serverConfig.fitbitConfigured ? (
+            serverConfig.fitbitConnected
+              ? `<button class="btn btn-primary btn-sm" data-action="sync-fitbit">⌚ ${lang() === 'en' ? 'Sync Fitbit / Pixel' : 'Synchronizovať Fitbit / Pixel'}</button>`
+              : `<a class="btn btn-primary btn-sm" href="/auth/fitbit" style="text-decoration:none;">⌚ ${lang() === 'en' ? 'Connect Fitbit / Pixel' : 'Prepojiť Fitbit / Pixel'}</a>`
           ) : ''}
         </div>
       </section>
@@ -3145,6 +3158,21 @@
         await persist();
         refreshProposed();
         render();
+      } else if (act === 'sync-fitbit') {
+        try {
+          showToast(lang() === 'en' ? 'Syncing Fitbit / Pixel Watch...' : 'Synchronizujem Fitbit / Pixel Watch...');
+          const res = await fetch('/api/fitbit/activities');
+          const json = await res.json();
+          let merged = 0; let added = 0;
+          (json.activities || []).forEach((item) => {
+            const r = STORE.smartMergeWatchSession(state, { ...item, watchSource: item.watchSource || 'Google Pixel Watch / Fitbit' });
+            if (r.merged) merged++; else if (r.added) added++;
+          });
+          pendingWatchSuggestions = [];
+          await persist();
+          showToast(merged > 0 ? t('toastMerged') : `${t('toastImported')} ${added}`);
+          render();
+        } catch { showToast('Fitbit sync failed'); }
       } else if (act === 'sync-strava') {
         try {
           showToast(lang() === 'en' ? 'Syncing Strava & heart rate streams...' : 'Synchronizujem Stravu a tepové dáta...');
@@ -3525,7 +3553,7 @@
         refreshProposed();
         showToast(t('toastWorkoutSaved'));
         render();
-        if (serverConfig.stravaConnected) {
+        if (serverConfig.stravaConnected || serverConfig.fitbitConnected) {
           checkStravaSuggestions();
           setTimeout(() => checkStravaSuggestions(), 12000);
         }
