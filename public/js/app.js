@@ -514,8 +514,14 @@
     const name = state.profile.name ? `, ${state.profile.name}` : '';
 
     return `
-      <div style="margin-bottom:14px;">
+      <div style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <h1 class="hero-title">${esc(t('greetingBack'))}${esc(name)}</h1>
+        ${serverConfig.googleConnected && serverConfig.googleUser?.email ? `
+          <span class="badge tabular" style="font-size:12px;" title="${esc(serverConfig.googleUser.email)}">
+            ${serverConfig.googleUser.picture ? `<img src="${esc(serverConfig.googleUser.picture)}" alt="" style="width:16px;height:16px;border-radius:50%;object-fit:cover;" />` : '👤'}
+            <span>${esc(serverConfig.googleUser.email)}</span>
+          </span>
+        ` : ''}
       </div>
 
       <div class="grid-2" style="margin-bottom:14px; align-items:center;">
@@ -3879,15 +3885,32 @@
     }
 
     if (serverConfig.googleConnected) {
+      const activeEmail = (serverConfig.googleUser?.email || '').toLowerCase();
+      const prevEmail = (state.accountEmail || '').toLowerCase();
+      const switchedAccount = Boolean(activeEmail && prevEmail !== activeEmail);
+
       try {
         const syncRes = await fetch('/api/drive/sync');
         if (syncRes.ok) {
           const syncJson = await syncRes.json();
-          if (syncJson.found && syncJson.data) {
+          if (switchedAccount) {
+            // Different Google account signed in on this browser — NEVER mix previous user's local data!
+            if (syncJson.found && syncJson.data) {
+              state = STORE.mergeWithDefaults(syncJson.data);
+            } else {
+              state = STORE.createEmptyState();
+              if (serverConfig.googleUser?.name) {
+                state.profile.name = serverConfig.googleUser.name.split(' ')[0];
+              }
+            }
+            state.accountEmail = activeEmail;
+            state.profile.usesGoogle = true;
+            await STORE.save(state);
+          } else if (syncJson.found && syncJson.data) {
             const remote = STORE.mergeWithDefaults(syncJson.data);
             const localIsNewer = state.updatedAt && remote.updatedAt && state.updatedAt > remote.updatedAt;
             const mergedBase = localIsNewer ? state : remote;
-            // Union-merge workouts, bodyMeasurements & customPlans so imports from phone/PC are NEVER lost
+            // Same account: union-merge workouts, bodyMeasurements & customPlans so imports from phone/PC are NEVER lost
             const byKey = new Map();
             [...(remote.workouts || []), ...(state.workouts || [])].forEach((w) => {
               const k = w.externalId || w.id;
@@ -3900,20 +3923,26 @@
             [...(remote.customPlans || []), ...(state.customPlans || [])].forEach((cp) => cpMap.set(cp.id, cp));
             state = STORE.mergeWithDefaults({
               ...mergedBase,
+              accountEmail: activeEmail,
               workouts: mergedWorkouts,
               bodyMeasurements: Array.from(bmMap.values()),
               customPlans: Array.from(cpMap.values())
             });
             await STORE.save(state);
-            // Push merged state back to Drive if local had newer or extra items
             if (mergedWorkouts.length > (remote.workouts || []).length || bmMap.size > (remote.bodyMeasurements || []).length) {
               fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
             }
-          } else if (state.workouts.length || state.profile.onboarded) {
-            fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
+          } else {
+            state.accountEmail = activeEmail;
+            if (state.workouts.length || state.profile.onboarded) {
+              fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
+            }
           }
         }
       } catch {}
+      if (activeEmail && state.accountEmail !== activeEmail) {
+        state.accountEmail = activeEmail;
+      }
       if (!state.profile.name && serverConfig.googleUser?.name) {
         state.profile.name = serverConfig.googleUser.name.split(' ')[0];
       }

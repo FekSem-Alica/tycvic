@@ -680,7 +680,7 @@ window.TYCVIC_STORE = (() => {
   }
 
   return {
-    DEFAULT_PROFILE, DEFAULT_SETTINGS, load, save, enterDemo, exitDemo, logoutLocal, getIsDemo,
+    DEFAULT_PROFILE, DEFAULT_SETTINGS, createEmptyState, load, save, enterDemo, exitDemo, logoutLocal, getIsDemo,
     mergeWithDefaults, smartMergeWatchSession, parseWatchFile, computeHrZones
   };
 })();
