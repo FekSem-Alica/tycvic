@@ -29,6 +29,7 @@
   let expandedHistoryIds = new Set();
   let pendingWatchSuggestions = [];
   let dismissedWatchIds = new Set();
+  let syncStatus = null; // { running: bool, label: string, summary: string }
 
   // Active workout & Modals
   let activeSession = null;
@@ -1450,20 +1451,27 @@
           <button class="btn btn-secondary btn-sm" data-action="open-log-other" data-watch="1">${esc(t('watchManualAdd'))}</button>
           ${serverConfig.googleConfigured ? (
             serverConfig.googleHealthConnected
-              ? `<button class="btn btn-primary btn-sm" data-action="sync-google-health">❤️ ${lang() === 'en' ? 'Sync Google Health' : 'Synchronizovať Google Health'}</button>`
+              ? `<button class="btn btn-primary btn-sm" data-action="sync-google-health" ${syncStatus?.running ? 'disabled' : ''}>${syncStatus?.running ? '⏳ ' : '❤️ '}${esc(syncStatus?.running ? (lang() === 'en' ? 'Syncing Google Health...' : 'Synchronizujem...') : (lang() === 'en' ? 'Sync Google Health' : 'Synchronizovať Google Health'))}</button>`
               : `<a class="btn btn-primary btn-sm" href="/auth/google-health" style="text-decoration:none;">❤️ ${lang() === 'en' ? 'Connect Google Health' : 'Prepojiť Google Health'}</a>`
           ) : ''}
           ${serverConfig.stravaConfigured ? (
             serverConfig.stravaConnected
-              ? `<button class="btn btn-primary btn-sm" data-action="sync-strava">${esc(t('watchStravaSync'))}</button>`
+              ? `<button class="btn btn-primary btn-sm" data-action="sync-strava" ${syncStatus?.running ? 'disabled' : ''}>${esc(t('watchStravaSync'))}</button>`
               : `<a class="btn btn-primary btn-sm" href="/auth/strava" style="text-decoration:none;">${esc(t('watchStravaBtn'))}</a>`
           ) : ''}
           ${serverConfig.fitbitConfigured ? (
             serverConfig.fitbitConnected
-              ? `<button class="btn btn-primary btn-sm" data-action="sync-fitbit">⌚ ${lang() === 'en' ? 'Sync Fitbit / Pixel' : 'Synchronizovať Fitbit / Pixel'}</button>`
+              ? `<button class="btn btn-primary btn-sm" data-action="sync-fitbit" ${syncStatus?.running ? 'disabled' : ''}>⌚ ${lang() === 'en' ? 'Sync Fitbit / Pixel' : 'Synchronizovať Fitbit / Pixel'}</button>`
               : `<a class="btn btn-primary btn-sm" href="/auth/fitbit" style="text-decoration:none;">⌚ ${lang() === 'en' ? 'Connect Fitbit / Pixel' : 'Prepojiť Fitbit / Pixel'}</a>`
           ) : ''}
         </div>
+        ${syncStatus ? `
+          <div class="sync-progress-wrap">
+            <div class="small" style="font-weight:600;">${esc(syncStatus.label)}</div>
+            ${syncStatus.running ? `<div class="sync-progress-track"><div class="sync-progress-bar"></div></div>` : ''}
+            ${syncStatus.summary ? `<div class="small muted tabular" style="margin-top:4px;">${esc(syncStatus.summary)}</div>` : ''}
+          </div>
+        ` : ''}
       </section>
     `;
   }
@@ -3171,24 +3179,44 @@
         refreshProposed();
         render();
       } else if (act === 'sync-google-health') {
+        if (syncStatus?.running) return;
+        syncStatus = {
+          running: true,
+          label: lang() === 'en' ? '⏳ Downloading history & heart-rate curves from Google Health...' : '⏳ Sťahujem históriu tréningov a tepové krivky z Google Health...',
+          summary: ''
+        };
+        render();
         try {
-          showToast(lang() === 'en' ? 'Syncing Google Health...' : 'Synchronizujem Google Health...');
           const res = await fetch('/api/google-health/activities');
           const json = await res.json();
           if (!res.ok) {
+            syncStatus = { running: false, label: '⚠️ Google Health', summary: json.error || 'Sync failed' };
+            render();
             showToast(json.error || 'Google Health sync failed');
             return;
           }
-          let merged = 0; let added = 0;
-          (json.activities || []).forEach((item) => {
+          const items = json.activities || [];
+          let merged = 0; let added = 0; let dupes = 0;
+          items.forEach((item) => {
             const r = STORE.smartMergeWatchSession(state, { ...item, watchSource: item.watchSource || 'Google Health' });
-            if (r.merged) merged++; else if (r.added) added++;
+            if (r.merged) merged++; else if (r.added) added++; else if (r.duplicate) dupes++;
           });
           pendingWatchSuggestions = [];
           await persist();
+          syncStatus = {
+            running: false,
+            label: lang() === 'en' ? '✅ Google Health sync complete' : '✅ Synchronizácia Google Health dokončená',
+            summary: lang() === 'en'
+              ? `Found ${items.length} activities · ${added} new · ${merged} paired · ${dupes} already in history`
+              : `Nájdených ${items.length} aktivít · ${added} nových · ${merged} spárovaných · ${dupes} už uložených`
+          };
           showToast(merged > 0 ? t('toastMerged') : `${t('toastImported')} ${added}`);
           render();
-        } catch { showToast('Google Health sync failed'); }
+        } catch (err) {
+          syncStatus = { running: false, label: '⚠️ Google Health', summary: lang() === 'en' ? 'Connection error' : 'Chyba spojenia so serverom' };
+          render();
+          showToast('Google Health sync failed');
+        }
       } else if (act === 'sync-fitbit') {
         try {
           showToast(lang() === 'en' ? 'Syncing Fitbit / Pixel Watch...' : 'Synchronizujem Fitbit / Pixel Watch...');
