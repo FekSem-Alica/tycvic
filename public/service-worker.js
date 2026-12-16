@@ -1,10 +1,10 @@
-const CACHE_NAME = 'tycvic-v11';
+const CACHE_NAME = 'tycvic-v12';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './icons/icon.svg',
-  './css/styles.css?v=11',
+  './css/styles.css?v=12',
   './js/i18n.js?v=11',
   './js/animations.js?v=11',
   './js/bodymap.js?v=11',
