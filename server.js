@@ -53,13 +53,21 @@ function parseCookies(req) {
   return list;
 }
 
+function getBaseUrl(req) {
+  if (process.env.APP_BASE_URL) return process.env.APP_BASE_URL.replace(/\/+$/, '');
+  const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+  return `${proto}://${host}`;
+}
+
 function getOrCreateSession(req, res) {
   const cookies = parseCookies(req);
   let sid = cookies.tycvic_sid;
   if (!sid || !sessions.has(sid)) {
     sid = crypto.randomBytes(24).toString('hex');
     sessions.set(sid, { google: null, strava: null });
-    res.setHeader('Set-Cookie', `tycvic_sid=${sid}; HttpOnly; SameSite=Lax; Path=/`);
+    const isHttps = getBaseUrl(req).startsWith('https://');
+    res.setHeader('Set-Cookie', `tycvic_sid=${sid}; HttpOnly; SameSite=Lax; Path=/${isHttps ? '; Secure' : ''}`);
   }
   return { sid, session: sessions.get(sid) };
 }
@@ -140,7 +148,7 @@ async function handleApi(req, res, urlObj) {
       res.writeHead(302, { Location: '/?notice=google_not_configured' });
       return res.end();
     }
-    const redirectUri = process.env.GOOGLE_REDIRECT_URI || `http://localhost:${PORT}/auth/google/callback`;
+    const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${getBaseUrl(req)}/auth/google/callback`;
     const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     authUrl.searchParams.set('client_id', process.env.GOOGLE_CLIENT_ID);
     authUrl.searchParams.set('redirect_uri', redirectUri);
@@ -160,7 +168,7 @@ async function handleApi(req, res, urlObj) {
       return res.end();
     }
     try {
-      const redirectUri = process.env.GOOGLE_REDIRECT_URI || `http://localhost:${PORT}/auth/google/callback`;
+      const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${getBaseUrl(req)}/auth/google/callback`;
       const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -261,7 +269,7 @@ async function handleApi(req, res, urlObj) {
       res.writeHead(302, { Location: '/?notice=strava_not_configured' });
       return res.end();
     }
-    const redirectUri = process.env.STRAVA_REDIRECT_URI || `http://localhost:${PORT}/auth/strava/callback`;
+    const redirectUri = process.env.STRAVA_REDIRECT_URI || `${getBaseUrl(req)}/auth/strava/callback`;
     const authUrl = new URL('https://www.strava.com/oauth/authorize');
     authUrl.searchParams.set('client_id', process.env.STRAVA_CLIENT_ID);
     authUrl.searchParams.set('redirect_uri', redirectUri);
@@ -361,6 +369,9 @@ function serveStatic(req, res, urlObj) {
 
 const server = http.createServer((req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (urlObj.pathname === '/health' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, app: 'tycvic' });
+  }
   if (urlObj.pathname.startsWith('/api/') || urlObj.pathname.startsWith('/auth/')) {
     handleApi(req, res, urlObj);
   } else {

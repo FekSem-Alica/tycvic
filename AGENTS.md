@@ -7,7 +7,7 @@
   - **Fáza 1:** Bezplatná osobná webová aplikácia (offline-first PWA s IndexedDB + prihlásenie cez Google účet so zálohou JSON súboru na vlastný Google Drive + demo režim bez prihlásenia, rovnako ako TyČítaj).
   - **Fáza 2 (budúcnosť):** Možnosť zabaliť do Android APK cez Capacitor (rovnako ako TyČítaj) kvôli natívnym funkciám (100 % spoľahlivý audio ducking pri zamknutej obrazovke, Android Health Connect pre hodinky).
 - **Jazyky aplikácie:** Dvojjazyčná – **slovenčina (SK) + angličtina (EN)** (prepínač jazyka ako v TyČítaj, vrátane názvov cvikov, stručných tipov techniky a jazyka hlasového vedenia do slúchadiel). Komunikácia v chate v čistej, prirodzenej spisovnej slovenčine (bez kulturistického slangu a kostrbatých výrazov).
-- **Aktuálna fáza:** Vývoj prvej funkčnej webovej verzie (MVP 1.0) schválenej používateľkou.
+- **Aktuálna fáza:** Publikovaná funkčná PWA verzia na GitHub Pages (`https://feksem-alica.github.io/tycvic/`, repozitár `FekSem-Alica/tycvic`, build príkaz `npm run build` → `docs/`).
 
 ## Kľúčové rozhodnutia z brainstormingu
 1. **Vyplnenie profilu (NIE kvíz!) a 2 svety:**

@@ -1,0 +1,16 @@
+services:
+  tycvic:
+    build: .
+    container_name: tycvic
+    restart: unless-stopped
+    ports:
+      - "3456:3456"
+    environment:
+      PORT: 3456
+      APP_BASE_URL: ${APP_BASE_URL:-https://tycvic.tyvymysli.eu}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      STRAVA_CLIENT_ID: ${STRAVA_CLIENT_ID:-}
+      STRAVA_CLIENT_SECRET: ${STRAVA_CLIENT_SECRET:-}
+      STRAVA_REDIRECT_URI: ${STRAVA_REDIRECT_URI:-}
