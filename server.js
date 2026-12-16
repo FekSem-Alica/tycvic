@@ -425,23 +425,34 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
-  // Google Health API v4 Activities + Heart Rate Rollup
+  // Google Health API v4 Activities (paginated full history) + Heart Rate Rollup
   if (pathname === '/api/google-health/activities' && req.method === 'GET') {
     const token = await ensureValidGoogleHealthToken(session);
     if (!token) return sendJson(res, 401, { error: 'Not authenticated' });
     try {
-      const exRes = await fetch('https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints?pageSize=30', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const exData = await exRes.json();
-      if (!exRes.ok) {
-        console.error('Google Health API error:', exRes.status, exData);
-        return sendJson(res, exRes.status, { error: exData?.error?.message || 'Google Health API error', details: exData });
+      const rawPoints = [];
+      let pageToken = '';
+      for (let page = 0; page < 15; page++) {
+        const qp = new URLSearchParams({ pageSize: '100' });
+        if (pageToken) qp.set('pageToken', pageToken);
+        const exRes = await fetch(`https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints?${qp.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const exData = await exRes.json();
+        if (!exRes.ok) {
+          if (page === 0) {
+            console.error('Google Health API error:', exRes.status, exData);
+            return sendJson(res, exRes.status, { error: exData?.error?.message || 'Google Health API error', details: exData });
+          }
+          break;
+        }
+        if (Array.isArray(exData.dataPoints)) rawPoints.push(...exData.dataPoints);
+        if (!exData.nextPageToken) break;
+        pageToken = exData.nextPageToken;
       }
-      const rawPoints = Array.isArray(exData.dataPoints) ? exData.dataPoints : [];
-      if (rawPoints[0]) {
-        console.log('Google Health first exercise keys:', Object.keys(rawPoints[0]), Object.keys(rawPoints[0].exercise || {}));
-      }
+      // Sort newest first so HR curves are fetched for the latest workouts
+      rawPoints.sort((a, b) => new Date(b.exercise?.interval?.startTime || 0) - new Date(a.exercise?.interval?.startTime || 0));
+      console.log(`Google Health fetched ${rawPoints.length} total exercises`);
       const parseDurSec = (s) => {
         if (!s) return 0;
         const m = String(s).match(/([\d.]+)s/);
