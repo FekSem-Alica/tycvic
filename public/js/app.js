@@ -248,6 +248,8 @@
           </div>
         </div>
 
+        ${renderBodyTrackingSection()}
+
         <div class="profile-section">
           <div class="title-with-info" style="margin-bottom:10px;">
             <h3>${esc(t('profileAutonomyTitle'))}</h3>
@@ -1747,18 +1749,30 @@
           </label>
         </div>
 
-        ${p.preciseCalories ? `
-          <div class="grid-2" style="gap:10px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
-            <div class="field" style="margin-bottom:0;">
-              <label for="pf-age" style="font-size:12px;">${lang() === 'en' ? 'Age (years)' : 'Vek (roky)'}</label>
-              <input id="pf-age" class="input tabular" type="number" min="12" max="100" value="${p.age || ''}" placeholder="30" />
+        ${p.preciseCalories ? (() => {
+          const effW = Number(p.weightKg || (latest && latest.weightKg) || (p.gender === 'male' ? 78 : 62));
+          const effH = Number(p.heightCm || (p.gender === 'male' ? 178 : 166));
+          const effA = Number(p.age || 32);
+          const s = p.gender === 'female' ? -161 : p.gender === 'male' ? 5 : -78;
+          const bmr = Math.round(10 * effW + 6.25 * effH - 5 * effA + s);
+          const est50 = BRAIN.estimateCalories(state, 50, { energy: 'normal', focus: 'full_burn' });
+          return `
+            <div class="grid-2" style="gap:10px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+              <div class="field" style="margin-bottom:0;">
+                <label for="pf-age" style="font-size:12px;">${lang() === 'en' ? 'Age (years)' : 'Vek (roky)'}</label>
+                <input id="pf-age" class="input tabular" type="number" min="12" max="100" value="${p.age || ''}" placeholder="30" />
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="pf-weight-kg" style="font-size:12px;">${lang() === 'en' ? 'Weight (kg)' : 'Hmotnosť (kg)'}${latest && latest.weightKg ? ` (${lang() === 'en' ? 'from log' : 'z merania'}: ${latest.weightKg})` : ''}</label>
+                <input id="pf-weight-kg" class="input tabular" type="number" step="0.1" min="30" max="250" value="${p.weightKg || (latest && latest.weightKg) || ''}" placeholder="60" />
+              </div>
             </div>
-            <div class="field" style="margin-bottom:0;">
-              <label for="pf-weight-kg" style="font-size:12px;">${lang() === 'en' ? 'Weight (kg)' : 'Hmotnosť (kg)'}${latest && latest.weightKg ? ` (${lang() === 'en' ? 'from log' : 'z merania'}: ${latest.weightKg})` : ''}</label>
-              <input id="pf-weight-kg" class="input tabular" type="number" step="0.1" min="30" max="250" value="${p.weightKg || (latest && latest.weightKg) || ''}" placeholder="60" />
+            <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+              <span class="badge badge-accent tabular">BMR: ~${bmr} kcal/${lang() === 'en' ? 'day' : 'deň'}</span>
+              <span class="badge tabular">50 min ${lang() === 'en' ? 'workout' : 'tréning'} ≈ ~${est50} kcal</span>
             </div>
-          </div>
-        ` : ''}
+          `;
+        })() : ''}
       </section>
 
       <section class="profile-section" style="margin-top:14px;">
@@ -1831,9 +1845,6 @@
 
       <!-- Full Editable Profile Directly Here -->
       ${renderProfileSections(true)}
-
-      <!-- Optional Body Measurements & Composition (InBody / Scale / Tape) -->
-      ${renderBodyTrackingSection()}
 
       <!-- Appearance & Athletic Color Palettes -->
       <section class="profile-section" style="margin-top:14px;">
@@ -3670,9 +3681,19 @@
       const gymEn = form.querySelector('#pf-gym-enabled');
       const pil = form.querySelector('#pf-pilates');
       const noJump = form.querySelector('#pf-nojump');
+      const hIn = form.querySelector('#pf-height-cm');
+      const ageIn = form.querySelector('#pf-age');
+      const wIn = form.querySelector('#pf-weight-kg');
+      const pCal = form.querySelector('#pf-precise-cal');
+      const tBody = form.querySelector('#pf-track-body');
       if (gymEn) state.profile.gymEnabled = gymEn.checked;
       if (pil) state.profile.includePilatesHome = pil.checked;
       if (noJump) state.profile.preferNoJump = noJump.checked;
+      if (pCal) state.profile.preciseCalories = pCal.checked;
+      if (tBody) state.profile.trackBody = tBody.checked;
+      if (hIn && Number(hIn.value) >= 100) state.profile.heightCm = Number(hIn.value);
+      if (ageIn && Number(ageIn.value) >= 12) state.profile.age = Number(ageIn.value);
+      if (wIn && Number(wIn.value) >= 30) state.profile.weightKg = Number(wIn.value);
       state.profile.onboarded = true;
 
       await persist();
