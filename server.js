@@ -218,11 +218,37 @@ async function handleApi(req, res, urlObj) {
       stravaConfigured: isStravaConfigured(),
       fitbitConfigured: isFitbitConfigured(),
       googleConnected: Boolean(session.google?.access_token),
+      googleHealthConnected: Boolean(session.google?.access_token && session.google?.healthGranted),
       googleUser: session.google?.user || null,
       stravaConnected: Boolean(session.strava?.access_token),
       stravaAthlete: session.strava?.athlete || null,
       fitbitConnected: Boolean(session.fitbit?.access_token)
     });
+  }
+
+  // Google Health OAuth Start (reuses same Google OAuth client + callback URI, adds Google Health API v4 scopes)
+  if (pathname === '/auth/google-health' && req.method === 'GET') {
+    if (!isGoogleConfigured()) {
+      res.writeHead(302, { Location: '/?notice=google_not_configured' });
+      return res.end();
+    }
+    const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${getBaseUrl(req)}/auth/google/callback`;
+    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authUrl.searchParams.set('client_id', process.env.GOOGLE_CLIENT_ID);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('scope', [
+      'openid email profile',
+      'https://www.googleapis.com/auth/drive.file',
+      'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly',
+      'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly'
+    ].join(' '));
+    authUrl.searchParams.set('access_type', 'offline');
+    authUrl.searchParams.set('include_granted_scopes', 'true');
+    authUrl.searchParams.set('prompt', 'consent');
+    authUrl.searchParams.set('state', 'health');
+    res.writeHead(302, { Location: authUrl.toString() });
+    return res.end();
   }
 
   // Google OAuth Start
@@ -278,14 +304,17 @@ async function handleApi(req, res, urlObj) {
         res.writeHead(302, { Location: '/?notice=google_auth_failed' });
         return res.end();
       }
+      const grantedScope = String(tokens.scope || '');
+      const healthGranted = grantedScope.includes('googlehealth.') || urlObj.searchParams.get('state') === 'health';
       session.google = {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token || session.google?.refresh_token || null,
         expires_at: Date.now() + ((tokens.expires_in || 3600) * 1000),
+        healthGranted: healthGranted || Boolean(session.google?.healthGranted),
         user: { name: user.name, email: user.email, picture: user.picture }
       };
       saveSessions();
-      res.writeHead(302, { Location: '/?notice=google_connected' });
+      res.writeHead(302, { Location: healthGranted ? '/?notice=google_health_connected' : '/?notice=google_connected' });
       return res.end();
     } catch (err) {
       console.error('Google OAuth callback error:', err);
@@ -358,6 +387,128 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true, syncedAt: new Date().toISOString() });
     } catch (err) {
       return sendJson(res, 500, { error: 'Drive sync write failed' });
+    }
+  }
+
+  // Google Health API v4 Activities + Heart Rate Rollup
+  if (pathname === '/api/google-health/activities' && req.method === 'GET') {
+    const token = await ensureValidGoogleToken(session);
+    if (!token) return sendJson(res, 401, { error: 'Not authenticated' });
+    try {
+      const sinceIso = new Date(Date.now() - 30 * 86400000).toISOString();
+      const filter = encodeURIComponent(`exercise.interval.start_time >= "${sinceIso}"`);
+      const exRes = await fetch(`https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints?filter=${filter}&pageSize=30`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const exData = await exRes.json();
+      if (!exRes.ok) {
+        console.error('Google Health API error:', exRes.status, exData);
+        return sendJson(res, exRes.status, { error: exData?.error?.message || 'Google Health API error', details: exData });
+      }
+      const rawPoints = Array.isArray(exData.dataPoints) ? exData.dataPoints : [];
+      const parseDurSec = (s) => {
+        if (!s) return 0;
+        const m = String(s).match(/([\d.]+)s/);
+        return m ? parseFloat(m[1]) : 0;
+      };
+      const sportLabels = {
+        RUNNING: 'Beh', WALKING: 'Chôdza', CYCLING: 'Bicykel', BIKING: 'Bicykel',
+        SWIMMING: 'Plávanie', HIKING: 'Turistika', STRENGTH_TRAINING: 'Posilňovanie',
+        WEIGHTLIFTING: 'Posilňovanie', PILATES: 'Pilates', YOGA: 'Joga',
+        FIELD_HOCKEY: 'Pozemný hokej', FLOORBALL: 'Florbal', OTHER: 'Iný pohyb'
+      };
+
+      const mapped = [];
+      for (let i = 0; i < rawPoints.length; i++) {
+        const dp = rawPoints[i];
+        const ex = dp.exercise || {};
+        const iv = ex.interval || {};
+        const ms = ex.metricsSummary || {};
+        const startTime = iv.startTime || new Date().toISOString();
+        const endTime = iv.endTime || startTime;
+        const durMin = Math.max(1, Math.round((new Date(endTime).getTime() - new Date(startTime).getTime()) / 60000));
+        const distKm = ms.distanceMillimeters ? Math.round((Number(ms.distanceMillimeters) / 1000000) * 100) / 100 : null;
+        const elevM = ms.elevationGainMillimeters ? Math.round(Number(ms.elevationGainMillimeters) / 1000) : null;
+        const avgHr = ms.averageHeartRateBeatsPerMinute ? Math.round(Number(ms.averageHeartRateBeatsPerMinute)) : null;
+        const steps = ms.steps ? parseInt(ms.steps, 10) : null;
+        const zoneMinutes = ms.activeZoneMinutes ? parseInt(ms.activeZoneMinutes, 10) : null;
+        const avgCadence = ms.mobilityMetrics?.avgCadenceStepsPerMinute ? Math.round(Number(ms.mobilityMetrics.avgCadenceStepsPerMinute)) : null;
+        const avgPace = distKm && distKm > 0.2 ? Math.round((durMin / distKm) * 100) / 100 : null;
+        const rawType = String(ex.exerciseType || 'OTHER').toUpperCase();
+        const title = sportLabels[rawType] || rawType.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+        const deviceName = dp.dataSource?.device?.displayName || dp.dataSource?.platform || 'Google Health';
+
+        let hrZones = null;
+        const hzd = ms.heartRateZoneDurations;
+        if (hzd) {
+          const z1 = Math.round(parseDurSec(hzd.lightTime) / 60);
+          const z2 = Math.round(parseDurSec(hzd.moderateTime) / 60);
+          const z3 = Math.round((parseDurSec(hzd.vigorousTime) * 0.55) / 60);
+          const z4 = Math.round((parseDurSec(hzd.vigorousTime) * 0.45) / 60);
+          const z5 = Math.round(parseDurSec(hzd.peakTime) / 60);
+          const tot = z1 + z2 + z3 + z4 + z5;
+          if (tot > 0) {
+            hrZones = [z1, z2, z3, z4, z5].map((m, idx) => ({ zone: idx + 1, min: m, pct: Math.round((m / tot) * 100) }));
+          }
+        }
+
+        // Fetch 60s HR rollup curve for the 5 most recent workouts
+        let hrSamples = null;
+        let maxHr = null;
+        let minHr = null;
+        if (i < 5 && startTime && endTime && endTime !== startTime) {
+          try {
+            const hrRes = await fetch('https://health.googleapis.com/v4/users/me/dataTypes/heart-rate/dataPoints:rollUp', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ windowSize: '60s', interval: { startTime, endTime } })
+            });
+            if (hrRes.ok) {
+              const hrJson = await hrRes.json();
+              const buckets = Array.isArray(hrJson.rollupDataPoints) ? hrJson.rollupDataPoints : [];
+              const vals = buckets
+                .map((b) => Number(b.heartRate?.beatsPerMinuteAvg || b.heartRate?.beatsPerMinute || 0))
+                .filter((n) => n > 30);
+              const maxVals = buckets
+                .map((b) => Number(b.heartRate?.beatsPerMinuteMax || b.heartRate?.beatsPerMinuteAvg || 0))
+                .filter((n) => n > 30);
+              if (vals.length >= 3) {
+                const step = Math.max(1, Math.floor(vals.length / 60));
+                hrSamples = [];
+                for (let k = 0; k < vals.length; k += step) hrSamples.push(Math.round(vals[k]));
+                minHr = Math.round(Math.min(...vals));
+                maxHr = Math.round(Math.max(...(maxVals.length ? maxVals : vals)));
+              }
+            }
+          } catch {}
+        }
+
+        mapped.push({
+          externalId: `ghealth_${dp.name || startTime}`,
+          source: 'google_health',
+          watchSource: deviceName,
+          title,
+          sportType: title,
+          startedAt: startTime,
+          durationMin: durMin,
+          calories: Math.round(Number(ms.caloriesKcal) || durMin * 6.2),
+          avgHr,
+          maxHr,
+          minHr,
+          hrSamples,
+          hrZones,
+          distanceKm: distKm,
+          elevationGain: elevM,
+          avgCadence,
+          avgPace,
+          steps,
+          zoneMinutes
+        });
+      }
+      return sendJson(res, 200, { activities: mapped });
+    } catch (err) {
+      console.error('Google Health sync exception:', err);
+      return sendJson(res, 500, { error: 'Failed to load Google Health activities' });
     }
   }
 

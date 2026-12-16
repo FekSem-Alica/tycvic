@@ -4,7 +4,7 @@
   const { TYCVIC_I18N: I18N, TYCVIC_ANIMATIONS: ANIMS, TYCVIC_BODYMAP: BODYMAP, TYCVIC_STORE: STORE, TYCVIC_BRAIN: BRAIN, TYCVIC_AUDIO: AUDIO } = window;
 
   let state = null;
-  let serverConfig = { googleConfigured: false, stravaConfigured: false, fitbitConfigured: false, googleConnected: false, stravaConnected: false, fitbitConnected: false };
+  let serverConfig = { googleConfigured: false, stravaConfigured: false, fitbitConfigured: false, googleConnected: false, googleHealthConnected: false, stravaConnected: false, fitbitConnected: false };
 
   let screen = 'welcome'; // 'welcome' | 'profile' | 'app'
   let activeTab = 'workout'; // 'workout' | 'plans' | 'exercises' | 'progress' | 'profile'
@@ -1113,6 +1113,7 @@
   async function checkStravaSuggestions() {
     if (STORE.getIsDemo()) return;
     const sources = [];
+    if (serverConfig.googleHealthConnected) sources.push('/api/google-health/activities');
     if (serverConfig.fitbitConnected) sources.push('/api/fitbit/activities');
     if (serverConfig.stravaConnected) sources.push('/api/strava/activities');
     if (!sources.length) return;
@@ -1441,6 +1442,11 @@
             <input type="file" id="watch-file-input" accept=".tcx,.gpx,.json" style="display:none;" />
           </label>
           <button class="btn btn-secondary btn-sm" data-action="open-log-other" data-watch="1">${esc(t('watchManualAdd'))}</button>
+          ${serverConfig.googleConfigured ? (
+            serverConfig.googleHealthConnected
+              ? `<button class="btn btn-primary btn-sm" data-action="sync-google-health">❤️ ${lang() === 'en' ? 'Sync Google Health' : 'Synchronizovať Google Health'}</button>`
+              : `<a class="btn btn-primary btn-sm" href="/auth/google-health" style="text-decoration:none;">❤️ ${lang() === 'en' ? 'Connect Google Health' : 'Prepojiť Google Health'}</a>`
+          ) : ''}
           ${serverConfig.stravaConfigured ? (
             serverConfig.stravaConnected
               ? `<button class="btn btn-primary btn-sm" data-action="sync-strava">${esc(t('watchStravaSync'))}</button>`
@@ -3158,6 +3164,25 @@
         await persist();
         refreshProposed();
         render();
+      } else if (act === 'sync-google-health') {
+        try {
+          showToast(lang() === 'en' ? 'Syncing Google Health...' : 'Synchronizujem Google Health...');
+          const res = await fetch('/api/google-health/activities');
+          const json = await res.json();
+          if (!res.ok) {
+            showToast(json.error || 'Google Health sync failed');
+            return;
+          }
+          let merged = 0; let added = 0;
+          (json.activities || []).forEach((item) => {
+            const r = STORE.smartMergeWatchSession(state, { ...item, watchSource: item.watchSource || 'Google Health' });
+            if (r.merged) merged++; else if (r.added) added++;
+          });
+          pendingWatchSuggestions = [];
+          await persist();
+          showToast(merged > 0 ? t('toastMerged') : `${t('toastImported')} ${added}`);
+          render();
+        } catch { showToast('Google Health sync failed'); }
       } else if (act === 'sync-fitbit') {
         try {
           showToast(lang() === 'en' ? 'Syncing Fitbit / Pixel Watch...' : 'Synchronizujem Fitbit / Pixel Watch...');
@@ -3553,7 +3578,7 @@
         refreshProposed();
         showToast(t('toastWorkoutSaved'));
         render();
-        if (serverConfig.stravaConnected || serverConfig.fitbitConnected) {
+        if (serverConfig.googleHealthConnected || serverConfig.stravaConnected || serverConfig.fitbitConnected) {
           checkStravaSuggestions();
           setTimeout(() => checkStravaSuggestions(), 12000);
         }
@@ -3928,6 +3953,9 @@
 
     if (needsGoogleRelogin) {
       showToast(lang() === 'en' ? 'Please sign in with Google again to sync your data.' : 'Prihlásenie cez Google vypršalo — prihlás sa prosím znova.');
+    } else if (notice === 'google_health_connected' && serverConfig.googleHealthConnected) {
+      showToast(lang() === 'en' ? 'Google Health connected!' : 'Google Health prepojený!');
+      checkStravaSuggestions();
     } else if (notice === 'google_connected' && serverConfig.googleConnected) {
       const email = serverConfig.googleUser?.email || '';
       showToast(state.lang === 'en' ? `Signed in with Google${email ? ' (' + email + ')' : ''}` : `Prihlásené cez Google${email ? ' (' + email + ')' : ''}`);
