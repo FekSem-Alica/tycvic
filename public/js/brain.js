@@ -281,6 +281,46 @@ window.TYCVIC_BRAIN = (() => {
     return picked;
   }
 
+  // Scientific calorie calculator:
+  // 1) With HR: Keytel et al. (2005) Journal of Sports Sciences formula
+  // 2) Without HR: Mifflin-St Jeor BMR × Compendium of Physical Activities (MET)
+  function estimateCalories(state, durationMin, opts = {}) {
+    const dur = Math.max(1, Number(durationMin) || 30);
+    const p = (state && state.profile) || {};
+    const avgHr = opts.avgHr ? Number(opts.avgHr) : null;
+    const energy = opts.energy || 'normal';
+    const focus = opts.focus || 'full_burn';
+
+    const bmList = Array.isArray(state && state.bodyMeasurements) ? state.bodyMeasurements : [];
+    const latestBm = bmList.slice().sort((a, b) => new Date(b.date) - new Date(a.date)).find((m) => m.weightKg);
+    const weightKg = Number((latestBm && latestBm.weightKg) || p.weightKg || (p.gender === 'male' ? 78 : 62));
+    const heightCm = Number(p.heightCm || (p.gender === 'male' ? 178 : 166));
+    const age = Number(p.age || 32);
+    const gender = p.gender || 'neutral';
+
+    if (p.preciseCalories && avgHr && avgHr > 50) {
+      const femalePerMin = (-20.4022 + 0.4472 * avgHr - 0.1263 * weightKg + 0.074 * age) / 4.184;
+      const malePerMin = (-55.0969 + 0.6309 * avgHr + 0.1988 * weightKg + 0.2017 * age) / 4.184;
+      const perMin = gender === 'female' ? femalePerMin : gender === 'male' ? malePerMin : (femalePerMin + malePerMin) / 2;
+      return Math.max(Math.round(dur * 2.5), Math.round(Math.max(2, perMin) * dur));
+    }
+
+    if (p.preciseCalories) {
+      const s = gender === 'female' ? -161 : gender === 'male' ? 5 : -78;
+      const bmr = 10 * weightKg + 6.25 * heightCm - 5 * age + s;
+      let met = 5.5;
+      if (focus === 'pilates_strength') met = 3.8;
+      else if (focus === 'cardio_burn') met = 7.2;
+      else if (energy === 'gentle') met = 4.0;
+      else if (energy === 'full') met = 6.6;
+      return Math.max(30, Math.round((bmr / 1440) * met * dur));
+    }
+
+    const genderMult = gender === 'male' ? 1.15 : gender === 'female' ? 0.92 : 1.0;
+    const kcalPerMin = (energy === 'full' ? 7.6 : energy === 'gentle' ? 5.1 : 6.6) * genderMult;
+    return Math.round(dur * kcalPerMin);
+  }
+
   // Generate a complete 45-55 min tailored workout
   function generateWorkout(state, env, energy = 'normal', seedOffset = 0, forcedFocus = null) {
     const profile = state.profile;
@@ -479,9 +519,7 @@ window.TYCVIC_BRAIN = (() => {
       estSec += it.sets.length * (perSetWork + it.restSec) + 35; // +transition time
     });
     const estDurationMin = Math.max(25, Math.min(65, Math.round(estSec / 60)));
-    const genderMult = profile.gender === 'male' ? 1.15 : profile.gender === 'female' ? 0.92 : 1.0;
-    const kcalPerMin = (energy === 'full' ? 7.6 : energy === 'gentle' ? 5.1 : 6.6) * genderMult;
-    const estCalories = Math.round(estDurationMin * kcalPerMin);
+    const estCalories = estimateCalories(state, estDurationMin, { energy, focus });
 
     return {
       id: 'plan_' + Date.now(),
@@ -611,6 +649,7 @@ window.TYCVIC_BRAIN = (() => {
     getProgressionAdvice,
     generateWorkout,
     getSwapAlternatives,
-    computeWeeklyStats
+    computeWeeklyStats,
+    estimateCalories
   };
 })();

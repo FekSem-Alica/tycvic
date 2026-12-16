@@ -23,6 +23,9 @@ window.TYCVIC_STORE = (() => {
     preferNoJump: true,
     trackBody: false,
     heightCm: null,
+    preciseCalories: false,
+    age: null,
+    weightKg: null,
     startingWeights: { legs: null, glutes: null, back: null, chest: null, arms: null }
   };
 

@@ -880,6 +880,14 @@
     return { start, end };
   }
 
+  function formatDuration(mins) {
+    const total = Math.max(0, Math.round(Number(mins) || 0));
+    if (total < 60) return `${total} min`;
+    const h = Math.floor(total / 60);
+    const m = total % 60;
+    return m > 0 ? `${h} h ${m} min` : `${h} h`;
+  }
+
   function formatPace(paceMin) {
     if (!paceMin || !Number.isFinite(paceMin)) return '';
     const mins = Math.floor(paceMin);
@@ -1029,7 +1037,7 @@
             ${yTicks.map((tv) => {
               const ty = Math.round((padT + plotH - (tv / maxM) * plotH) * 10) / 10;
               return `<line x1="${padL}" y1="${ty}" x2="${W - padR}" y2="${ty}" stroke="var(--border)" stroke-width="1" />
-                      <text x="${padL - 6}" y="${ty + 3.5}" text-anchor="end" fill="var(--text-soft)" font-size="11">${tv}m</text>`;
+                      <text x="${padL - 6}" y="${ty + 3.5}" text-anchor="end" fill="var(--text-soft)" font-size="11">${tv} min</text>`;
             }).join('')}
             <path d="${areaPath}" fill="url(#trendGrad)" />
             <path d="${linePath}" fill="none" stroke="var(--accent-strong)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
@@ -1198,7 +1206,7 @@
               const lvl = m >= 45 ? 'lvl-3' : m >= 25 ? 'lvl-2' : 'lvl-1';
               return `
                 <div class="bar-col" data-cal-day="${dayDates[i]}">
-                  <div class="bar-col-val">${m > 0 ? `${m}m` : ''}</div>
+                  <div class="bar-col-val" style="font-size:10.5px;">${m > 0 ? formatDuration(m) : ''}</div>
                   <div class="bar-col-track">
                     ${m > 0 ? `<div class="bar-col-fill ${lvl}" style="height:${hPct}%"></div>` : ''}
                   </div>
@@ -1368,7 +1376,7 @@
 
       <div class="kpi-grid" style="margin-bottom:14px;">
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiWorkouts'))}</div><div class="kpi-val">${totalWorkouts}</div></div>
-        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiMinutes'))}</div><div class="kpi-val">${totalMin}</div></div>
+        <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiMinutes'))}</div><div class="kpi-val">${formatDuration(totalMin)}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiCalories'))}</div><div class="kpi-val">${totalCal}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiAvgHr'))}</div><div class="kpi-val">${avgHr ? `${avgHr}` : '—'}${peakHr ? ` <span class="soft small" style="font-size:12px;">/ ${peakHr}</span>` : ''}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${totalDistKm > 0 ? (lang() === 'en' ? 'Distance' : 'Vzdialenosť') : esc(t('kpiHomeGym'))}</div><div class="kpi-val">${totalDistKm > 0 ? `${totalDistKm} km` : `${homeCount} / ${gymCount}`}</div></div>
@@ -1438,15 +1446,16 @@
           <button class="btn-ghost small" data-action="open-log-other" data-date="${selectedCalDate}">${esc(t('backfillBtn'))}</button>
         </div>
         ${items.length === 0 ? `<div class="soft small">${esc(t('dayDetailEmpty'))}</div>` : items.map((w) => `
-          <div class="ex-list-item" style="background:var(--bg-soft);">
-            <div class="ex-list-head">
+          <div class="ex-list-item" style="background:var(--bg-soft); cursor:pointer;" data-action="open-history-workout" data-id="${esc(w.id)}">
+            <div class="ex-list-head" style="align-items:center;">
               <div>
                 <div class="ex-name">${esc(loc(w.title))}</div>
-                <div class="ex-meta tabular">${w.durationMin} min · ${w.calories || 0} kcal${w.avgHr ? ` · ❤ ${w.avgHr} bpm` : ''}</div>
+                <div class="ex-meta tabular">${formatDuration(w.durationMin)} · ${w.calories || 0} kcal${w.avgHr ? ` · ❤ ${w.avgHr} bpm` : ''}</div>
               </div>
-              <div>
+              <div style="display:flex; align-items:center; gap:6px;">
                 ${w.source === 'merged' ? `<span class="badge badge-accent">${esc(t('mergedBadge'))}${w.watchSource ? ` · ${esc(w.watchSource)}` : ''}</span>` : ''}
                 ${w.source === 'watch' ? `<span class="badge badge-amber">${esc(t('watchOnlyBadge'))}</span>` : ''}
+                <span class="soft" style="font-size:16px;">›</span>
               </div>
             </div>
           </div>
@@ -1521,8 +1530,8 @@
 
             <div class="history-metrics" style="cursor:pointer;" data-action="toggle-history-item" data-id="${esc(w.id)}">
               <div>
-                <div class="history-metric-val">${w.durationMin} min</div>
-                <div class="history-metric-lbl">${esc(t('kpiMinutes'))}</div>
+                <div class="history-metric-val">${formatDuration(w.durationMin)}</div>
+                <div class="history-metric-lbl">${lang() === 'en' ? 'Duration' : 'Trvanie'}</div>
               </div>
               <div>
                 <div class="history-metric-val">${w.calories || 0} kcal</div>
@@ -1718,6 +1727,35 @@
     const bmi = (latest && latest.weightKg && hM && hM > 0.5) ? Math.round((latest.weightKg / (hM * hM)) * 10) / 10 : null;
 
     return `
+      <section class="profile-section" style="margin-top:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+          <div>
+            <div class="title-with-info" style="margin-bottom:2px;">
+              <h3>🔥 ${lang() === 'en' ? 'Precise calorie calculation' : 'Presný výpočet kalórií'}</h3>
+              ${infoBtn('preciseCaloriesInfo')}
+            </div>
+            <div class="soft small">${lang() === 'en' ? 'Uses your age, weight, height & gender (Mifflin-St Jeor + MET / Keytel HR).' : 'Počíta kalórie podľa tvojho veku, hmotnosti, výšky a pohlavia.'}</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="pf-precise-cal" ${p.preciseCalories ? 'checked' : ''} />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        ${p.preciseCalories ? `
+          <div class="grid-2" style="gap:10px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+            <div class="field" style="margin-bottom:0;">
+              <label for="pf-age" style="font-size:12px;">${lang() === 'en' ? 'Age (years)' : 'Vek (roky)'}</label>
+              <input id="pf-age" class="input tabular" type="number" min="12" max="100" value="${p.age || ''}" placeholder="30" />
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label for="pf-weight-kg" style="font-size:12px;">${lang() === 'en' ? 'Weight (kg)' : 'Hmotnosť (kg)'}${latest && latest.weightKg ? ` (${lang() === 'en' ? 'from log' : 'z merania'}: ${latest.weightKg})` : ''}</label>
+              <input id="pf-weight-kg" class="input tabular" type="number" step="0.1" min="30" max="250" value="${p.weightKg || (latest && latest.weightKg) || ''}" placeholder="60" />
+            </div>
+          </div>
+        ` : ''}
+      </section>
+
       <section class="profile-section" style="margin-top:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
           <div>
@@ -3144,6 +3182,15 @@
           showToast(t('toastSaved'));
           render();
         }
+      } else if (act === 'open-history-workout') {
+        const wid = actEl.dataset.id;
+        if (wid) {
+          progressSubTab = 'history';
+          historyFilter = 'all';
+          expandedHistoryIds.add(wid);
+          render();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       } else if (act === 'edit-history-item') {
         e.stopPropagation();
         modal = { type: 'edit-history', data: { id: actEl.dataset.id } };
@@ -3528,6 +3575,27 @@
     if (tEl.id === 'pf-gym-enabled') { syncDraftProfileInputs(); state.profile.gymEnabled = tEl.checked; render(); return; }
     if (tEl.id === 'pf-pilates') { state.profile.includePilatesHome = tEl.checked; return; }
     if (tEl.id === 'pf-nojump') { state.profile.preferNoJump = tEl.checked; return; }
+    if (tEl.id === 'pf-precise-cal') {
+      state.profile.preciseCalories = tEl.checked;
+      await persist();
+      refreshProposed();
+      render();
+      return;
+    }
+    if (tEl.id === 'pf-age') {
+      const v = parseInt(tEl.value, 10);
+      state.profile.age = (!Number.isNaN(v) && v >= 12 && v <= 100) ? v : null;
+      await persist();
+      refreshProposed();
+      return;
+    }
+    if (tEl.id === 'pf-weight-kg') {
+      const v = parseFloat(tEl.value);
+      state.profile.weightKg = (!Number.isNaN(v) && v >= 30 && v <= 250) ? v : null;
+      await persist();
+      refreshProposed();
+      return;
+    }
     if (tEl.id === 'pf-track-body') {
       state.profile.trackBody = tEl.checked;
       await persist();
