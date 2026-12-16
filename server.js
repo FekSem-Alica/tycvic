@@ -389,14 +389,23 @@ async function handleApi(req, res, urlObj) {
     try {
       const bodyStr = await readBody(req);
       const folderId = await ensureDriveFolder(token);
+      if (!folderId) {
+        console.error('Drive sync POST: failed to ensure TyCvic folder');
+        return sendJson(res, 500, { error: 'Google Drive folder access failed (try signing in again)' });
+      }
       const q = encodeURIComponent(`name='workouts.json' and '${folderId}' in parents and trashed=false`);
       const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       const listData = await listRes.json();
+      if (!listRes.ok) {
+        console.error('Drive list error:', listRes.status, listData);
+        return sendJson(res, listRes.status, { error: listData?.error?.message || 'Google Drive list failed' });
+      }
+      let writeRes;
       if (listData.files && listData.files.length) {
         const fileId = listData.files[0].id;
-        await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
+        writeRes = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
           method: 'PATCH',
           headers: {
             Authorization: `Bearer ${token}`,
@@ -410,7 +419,7 @@ async function handleApi(req, res, urlObj) {
         const multipart =
           `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
           `--${boundary}\r\nContent-Type: application/json\r\n\r\n${bodyStr}\r\n--${boundary}--`;
-        await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+        writeRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
@@ -419,8 +428,14 @@ async function handleApi(req, res, urlObj) {
           body: multipart
         });
       }
+      if (!writeRes.ok) {
+        const errBody = await writeRes.text().catch(() => '');
+        console.error('Drive write error:', writeRes.status, errBody);
+        return sendJson(res, writeRes.status, { error: `Google Drive write failed (${writeRes.status})` });
+      }
       return sendJson(res, 200, { ok: true, syncedAt: new Date().toISOString() });
     } catch (err) {
+      console.error('Drive sync POST exception:', err);
       return sendJson(res, 500, { error: 'Drive sync write failed' });
     }
   }

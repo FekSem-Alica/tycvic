@@ -145,12 +145,18 @@
   async function persist() {
     await STORE.save(state);
     if (serverConfig.googleConnected && !STORE.getIsDemo()) {
-      fetch('/api/drive/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state)
-      }).catch(() => {});
+      try {
+        const res = await fetch('/api/drive/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(state)
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
     }
+    return true;
   }
 
   function refreshProposed(forcedFocus = null) {
@@ -3057,8 +3063,8 @@
         link.click();
         URL.revokeObjectURL(url);
       } else if (act === 'drive-sync-now') {
-        await persist();
-        showToast(t('toastSaved'));
+        const ok = await persist();
+        showToast(ok ? (lang() === 'en' ? '✅ Backed up to Google Drive' : '✅ Zálohované na Google Drive') : (lang() === 'en' ? '⚠️ Drive backup failed — try signing in again' : '⚠️ Záloha na Drive zlyhala — skús sa znova prihlásiť'));
       } else if (act === 'reset-demo') {
         state = STORE.enterDemo();
         refreshProposed();
