@@ -142,6 +142,16 @@
     document.documentElement.setAttribute('lang', lang());
   }
 
+  function forceReloginScreen() {
+    serverConfig.googleConnected = false;
+    serverConfig.googleUser = null;
+    modal = null;
+    activeSession = null;
+    screen = 'welcome';
+    render();
+    showToast(lang() === 'en' ? 'Your Google session expired — please sign in again.' : 'Prihlásenie cez Google vypršalo — prihlás sa prosím znova.');
+  }
+
   async function persist() {
     await STORE.save(state);
     if (serverConfig.googleConnected && !STORE.getIsDemo()) {
@@ -151,6 +161,10 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(state)
         });
+        if (res.status === 401) {
+          forceReloginScreen();
+          return false;
+        }
         return res.ok;
       } catch {
         return false;
@@ -3070,6 +3084,7 @@
         refreshProposed();
         render();
       } else if (act === 'open-profile-setup') {
+        state.profile.localOnly = true;
         screen = 'profile';
         render();
       } else if (act === 'back-welcome') {
@@ -3988,23 +4003,42 @@
       if (!state.profile.name && serverConfig.googleUser?.name) {
         state.profile.name = serverConfig.googleUser.name.split(' ')[0];
       }
-      if (!state.profile.usesGoogle) {
+      if (!state.profile.usesGoogle || state.profile.localOnly) {
         state.profile.usesGoogle = true;
+        state.profile.localOnly = false;
         await STORE.save(state);
       }
       // Periodic automatic background sync to Google Drive every 3 minutes
-      setInterval(() => {
+      setInterval(async () => {
         if (serverConfig.googleConnected && !STORE.getIsDemo() && state) {
-          fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
+          try {
+            const res = await fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) });
+            if (res.status === 401) forceReloginScreen();
+          } catch {}
         }
       }, 180000);
     }
+
+    // Re-check session whenever user returns to an already-open tab on phone/PC
+    document.addEventListener('visibilitychange', async () => {
+      if (document.visibilityState !== 'visible' || STORE.getIsDemo() || screen === 'welcome') return;
+      if (!serverConfig.googleConfigured || state?.profile?.localOnly) return;
+      try {
+        const r = await fetch('./api/config');
+        if (r.ok) {
+          const cfg = await r.json();
+          if (cfg.googleConfigured && !cfg.googleConnected) {
+            forceReloginScreen();
+          }
+        }
+      } catch {}
+    });
 
     const needsGoogleRelogin = Boolean(
       serverConfig.googleConfigured &&
       !serverConfig.googleConnected &&
       !STORE.getIsDemo() &&
-      state.profile.usesGoogle
+      !state.profile.localOnly
     );
 
     if (needsGoogleRelogin) {
