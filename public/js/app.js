@@ -1542,7 +1542,7 @@
         ].filter(Boolean);
 
         return `
-          <div class="history-card">
+          <div class="history-card" id="hist-${esc(w.id)}">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; cursor:pointer;" data-action="toggle-history-item" data-id="${esc(w.id)}">
               <div style="min-width:0; flex:1;">
                 <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:4px;">
@@ -3262,9 +3262,17 @@
         if (wid) {
           progressSubTab = 'history';
           historyFilter = 'all';
+          expandedHistoryIds.clear();
           expandedHistoryIds.add(wid);
           render();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          requestAnimationFrame(() => {
+            const cardEl = document.getElementById('hist-' + wid);
+            if (cardEl) {
+              cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              cardEl.style.outline = '2px solid var(--accent-strong)';
+              setTimeout(() => { if (cardEl) cardEl.style.outline = ''; }, 1800);
+            }
+          });
         }
       } else if (act === 'edit-history-item') {
         e.stopPropagation();
