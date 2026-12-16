@@ -11,6 +11,7 @@
   let progressSubTab = 'stats'; // 'stats' | 'history'
   let planSeed = 0;
   let currentProposed = null;
+  let hybridFocus = null;
 
   // Library state (873 exercises sorted by popularity)
   let libSearch = '';
@@ -155,7 +156,8 @@
     let env = state.settings.lastEnv || 'home';
     if (env === 'gym' && !state.profile.gymEnabled) env = 'home';
     const energy = state.settings.lastEnergy || 'normal';
-    currentProposed = BRAIN.generateWorkout(state, env, energy, planSeed, forcedFocus);
+    const effFocus = forcedFocus !== null ? forcedFocus : (state.profile.autonomy === 'hybrid' ? hybridFocus : null);
+    currentProposed = BRAIN.generateWorkout(state, env, energy, planSeed, effFocus);
   }
 
   function ytSearchUrl(ex) {
@@ -226,9 +228,15 @@
     return `
       <form id="profile-form">
         <div class="profile-section">
-          <div class="field">
-            <label for="pf-name">${esc(t('profileNameLabel'))}</label>
-            <input id="pf-name" class="input" type="text" value="${esc(p.name)}" placeholder="${esc(t('profileNamePlaceholder'))}" />
+          <div class="grid-2" style="gap:10px; margin-bottom:10px;">
+            <div class="field" style="margin-bottom:0;">
+              <label for="pf-name">${esc(t('profileNameLabel'))}</label>
+              <input id="pf-name" class="input" type="text" value="${esc(p.name)}" placeholder="${esc(t('profileNamePlaceholder'))}" />
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label for="pf-height-cm">${lang() === 'en' ? 'Height (cm, optional)' : 'Výška (cm, voliteľné)'}</label>
+              <input id="pf-height-cm" class="input tabular" type="number" min="100" max="240" value="${p.heightCm || ''}" placeholder="165" />
+            </div>
           </div>
           <div class="field" style="margin-bottom:0;">
             <label>${esc(t('profileGenderLabel'))}</label>
@@ -450,6 +458,10 @@
               </button>
             `).join('')}
           </nav>
+          <button class="rail-btn" data-action="toggle-lang" title="${lang() === 'sk' ? 'Prepnúť do angličtiny' : 'Switch to Slovak'}" style="margin-top:auto;">
+            <span style="font-size:15px;">🌐</span>
+            <span>${lang() === 'sk' ? 'EN' : 'SK'}</span>
+          </button>
         </aside>
 
         <main class="main-wrap">
@@ -525,11 +537,54 @@
         </div>
       </div>
 
-      <section class="card card-hero">
+      ${state.profile.autonomy === 'custom' ? `
+        <section class="card card-hero">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <div>
+              <div class="card-kicker" style="margin:0;">✦ ${lang() === 'en' ? 'CUSTOM MODE · YOUR ROUTINES' : 'VLASTNÝ REŽIM · TVOJE ZOSTAVY'}</div>
+              <h2 style="font-size:21px; margin-top:4px;">${lang() === 'en' ? 'Pick or build today’s workout' : 'Vyber alebo poskladaj dnešný tréning'}</h2>
+            </div>
+            <button class="btn btn-primary btn-sm" data-action="open-new-plan">+ ${esc(t('newCustomPlan'))}</button>
+          </div>
+          ${(state.customPlans || []).length === 0 ? `
+            <div class="soft small" style="margin-bottom:4px;">${lang() === 'en' ? 'You have no custom routines yet — create your first one above, or start the inspiration workout below.' : 'Zatiaľ nemáš vlastnú zostavu — vytvor si ju tlačidlom vyššie alebo použi inšpiráciu nižšie.'}</div>
+          ` : `
+            <div class="grid-2" style="gap:10px;">
+              ${(state.customPlans || []).slice(0, 4).map((cp) => `
+                <div class="ex-list-item" style="background:var(--bg-soft); padding:12px 14px; margin:0;">
+                  <div class="ex-list-head" style="align-items:center;">
+                    <div>
+                      <div class="ex-name">${esc(cp.name)}</div>
+                      <div class="ex-meta">${(cp.exerciseIds || []).length} ${esc(t('exercisesCount'))}</div>
+                    </div>
+                    <button class="btn btn-primary btn-sm" data-action="start-custom-plan" data-id="${esc(cp.id)}">${esc(t('startWorkout'))}</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </section>
+      ` : ''}
+
+      <section class="card ${state.profile.autonomy === 'custom' ? '' : 'card-hero'}">
         <div class="title-with-info" style="margin-bottom:6px;">
-          <div class="card-kicker" style="margin:0;">✦ ${esc(t('todayProposed'))}</div>
+          <div class="card-kicker" style="margin:0;">✦ ${state.profile.autonomy === 'custom' ? (lang() === 'en' ? 'INSPIRATION FOR TODAY' : 'INŠPIRÁCIA NA DNES') : esc(t('todayProposed'))}</div>
           ${infoBtn('todayInfo')}
         </div>
+        ${state.profile.autonomy === 'hybrid' ? `
+          <div class="chips-wrap" style="margin:8px 0 12px;">
+            ${[
+              ['', lang() === 'en' ? 'Auto' : 'Auto'],
+              ['full_burn', lang() === 'en' ? 'Full Body' : 'Celé telo'],
+              ['lower_burn', lang() === 'en' ? 'Glutes & Legs' : 'Zadok & nohy'],
+              ['upper_core', lang() === 'en' ? 'Upper & Core' : 'Vrch & stred'],
+              ...(env === 'home' ? [['pilates_strength', 'Pilates']] : []),
+              ['cardio_burn', lang() === 'en' ? 'Burn' : 'Spaľovanie']
+            ].map(([fk, flbl]) => `
+              <button type="button" class="chip ${(hybridFocus || '') === fk ? 'selected' : ''}" data-action="set-hybrid-focus" data-focus="${fk}">${esc(flbl)}</button>
+            `).join('')}
+          </div>
+        ` : ''}
         <h2 style="font-size:22px; margin-bottom:12px;">${esc(loc(currentProposed.title))}</h2>
 
         <div class="chips-wrap" style="margin-bottom:16px;">
@@ -832,18 +887,18 @@
 
   function renderHrSparklineSvg(samples, minHr, avgHr, maxHr, startedAt, durationMin) {
     if (!Array.isArray(samples) || samples.length < 3) return '';
-    const W = 420; const H = 124; const padL = 32; const padR = 10; const padT = 10; const padB = 20;
+    const W = 680; const H = 156; const padL = 38; const padR = 14; const padT = 12; const padB = 24;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const refMax = Math.max(188, maxHr || 0);
-    const yMin = Math.max(40, Math.floor((Math.min(...samples) - 10) / 10) * 10);
-    const yMax = Math.ceil((Math.max(...samples, avgHr || 0) + 10) / 10) * 10;
+    const yMin = Math.max(40, Math.floor((Math.min(...samples) - 8) / 10) * 10);
+    const yMax = Math.ceil((Math.max(...samples, avgHr || 0) + 8) / 10) * 10;
     const span = Math.max(30, yMax - yMin);
     const zoneColor = (bpm) => {
       const r = bpm / refMax;
-      if (r < 0.60) return '#64748b';
-      if (r < 0.70) return '#38bdf8';
-      if (r < 0.80) return '#10d9b8';
+      if (r < 0.60) return '#60a5fa';
+      if (r < 0.70) return '#22d3ee';
+      if (r < 0.80) return '#10e59b';
       if (r < 0.90) return '#f59e0b';
       return '#f43f5e';
     };
@@ -859,7 +914,7 @@
     const segs = [];
     for (let i = 1; i < pts.length; i++) {
       const midHr = (pts[i - 1].v + pts[i].v) / 2;
-      segs.push(`<line x1="${pts[i - 1].x}" y1="${pts[i - 1].y}" x2="${pts[i].x}" y2="${pts[i].y}" stroke="${zoneColor(midHr)}" stroke-width="2.4" stroke-linecap="round" />`);
+      segs.push(`<line x1="${pts[i - 1].x}" y1="${pts[i - 1].y}" x2="${pts[i].x}" y2="${pts[i].y}" stroke="${zoneColor(midHr)}" stroke-width="2.6" stroke-linecap="round" />`);
     }
     let startLbl = '0:00'; let midLbl = ''; let endLbl = durationMin ? `${Math.floor(durationMin / 60)}:${String(durationMin % 60).padStart(2, '0')}` : '';
     if (startedAt && durationMin) {
@@ -875,67 +930,72 @@
           <strong style="color:var(--text);">❤ ${lang() === 'en' ? 'Heart rate curve' : 'Priebeh tepu'}</strong>
           <span>${minHr ? `min ${minHr} · ` : ''}${avgHr ? `Ø ${avgHr} · ` : ''}${maxHr ? `max ${maxHr} bpm` : ''}</span>
         </div>
-        <svg viewBox="0 0 ${W} ${H}" class="hr-spark-svg" style="height:128px;">
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; max-height:185px; display:block;">
           <defs>
             <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.24" />
-              <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.12" />
-              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02" />
+              <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.28" />
+              <stop offset="55%" stop-color="#22d3ee" stop-opacity="0.14" />
+              <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.02" />
             </linearGradient>
           </defs>
           ${yTicks.map((tv) => {
             const ty = Math.round((padT + plotH - ((tv - yMin) / span) * plotH) * 10) / 10;
             return `<line x1="${padL}" y1="${ty}" x2="${W - padR}" y2="${ty}" stroke="var(--border)" stroke-width="1" />
-                    <text x="${padL - 5}" y="${ty + 3}" text-anchor="end" fill="var(--text-soft)" font-size="9.5">${tv}</text>`;
+                    <text x="${padL - 6}" y="${ty + 3.5}" text-anchor="end" fill="var(--text-soft)" font-size="11">${tv}</text>`;
           }).join('')}
           <path d="${areaPath}" fill="url(#${gradId})" />
-          ${avgY ? `<line x1="${padL}" y1="${avgY}" x2="${W - padR}" y2="${avgY}" stroke="rgba(248,250,252,0.55)" stroke-width="1.2" stroke-dasharray="4 3" />` : ''}
+          ${avgY ? `<line x1="${padL}" y1="${avgY}" x2="${W - padR}" y2="${avgY}" stroke="rgba(248,250,252,0.55)" stroke-width="1.3" stroke-dasharray="5 4" />` : ''}
           ${segs.join('')}
-          <text x="${padL}" y="${H - 4}" fill="var(--text-soft)" font-size="9.5">${esc(startLbl)}</text>
-          ${midLbl ? `<text x="${padL + plotW / 2}" y="${H - 4}" text-anchor="middle" fill="var(--text-soft)" font-size="9.5">${esc(midLbl)}</text>` : ''}
-          ${endLbl ? `<text x="${W - padR}" y="${H - 4}" text-anchor="end" fill="var(--text-soft)" font-size="9.5">${esc(endLbl)}</text>` : ''}
+          <text x="${padL}" y="${H - 5}" fill="var(--text-soft)" font-size="11">${esc(startLbl)}</text>
+          ${midLbl ? `<text x="${padL + plotW / 2}" y="${H - 5}" text-anchor="middle" fill="var(--text-soft)" font-size="11">${esc(midLbl)}</text>` : ''}
+          ${endLbl ? `<text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="var(--text-soft)" font-size="11">${esc(endLbl)}</text>` : ''}
         </svg>
       </div>
     `;
   }
 
   function renderTrendChartSvg(inPeriod) {
-    const sorted = [...inPeriod].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt)).slice(-14);
-    if (sorted.length < 2) return '';
-    const W = 440; const H = 122; const padX = 14; const padY = 16;
+    const sorted = [...inPeriod].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt)).slice(-12);
+    if (sorted.length < 3) return '';
+    const W = 680; const H = 156; const padL = 40; const padR = 16; const padT = 16; const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
     const mins = sorted.map((w) => Number(w.durationMin) || 0);
-    const maxM = Math.max(45, ...mins);
+    const maxM = Math.max(45, Math.ceil(Math.max(...mins) / 10) * 10);
+    const yTicks = [0, Math.round(maxM / 2), maxM];
     const pts = sorted.map((w, i) => {
-      const x = padX + (i / (sorted.length - 1)) * (W - padX * 2);
-      const y = H - padY - ((Number(w.durationMin) || 0) / maxM) * (H - padY * 2);
-      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, w };
+      const x = padL + (i / (sorted.length - 1)) * plotW;
+      const y = padT + plotH - ((Number(w.durationMin) || 0) / maxM) * plotH;
+      const d = new Date(w.startedAt);
+      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, w, lbl: `${d.getDate()}.${d.getMonth() + 1}.` };
     });
-    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
-    const areaPath = `${linePath} L${pts[pts.length - 1].x},${H - padY} L${pts[0].x},${H - padY} Z`;
-    const hrPts = sorted.map((w, i) => w.avgHr ? { x: pts[i].x, y: H - padY - ((Math.min(200, Math.max(80, w.avgHr)) - 80) / 120) * (H - padY * 2), hr: w.avgHr } : null).filter(Boolean);
-    const hrLine = hrPts.length >= 2 ? hrPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ') : '';
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0] ?? p.x},${p[1] ?? p.y}`).join(' ');
+    const areaPath = `${linePath} L${pts[pts.length - 1].x},${padT + plotH} L${pts[0].x},${padT + plotH} Z`;
     return `
       <section class="card">
         <div class="cal-header">
-          <h3 style="font-size:17px;">${lang() === 'en' ? 'Activity & Heart Rate Trend' : 'Trend tréningov a tepu'}</h3>
-          <div style="display:flex; gap:10px; font-size:11.5px;" class="muted">
-            <span><span class="bm-dot" style="background:var(--accent)"></span>${lang() === 'en' ? 'Minutes' : 'Minúty'}</span>
-            ${hrLine ? `<span><span class="bm-dot" style="background:#fb7185"></span>${lang() === 'en' ? 'Avg HR' : 'Priem. tep'}</span>` : ''}
-          </div>
+          <h3 style="font-size:17px;">${lang() === 'en' ? 'Workout Duration Trend (min)' : 'Vývoj dĺžky tréningov (min)'}</h3>
+          <span class="soft small">${lang() === 'en' ? `Last ${sorted.length} sessions` : `Posledných ${sorted.length} tréningov`}</span>
         </div>
         <div class="trend-chart-wrap">
-          <svg viewBox="0 0 ${W} ${H}" class="trend-svg" preserveAspectRatio="none">
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; max-height:175px; display:block;">
             <defs>
               <linearGradient id="trendGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.38" />
+                <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.34" />
                 <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
               </linearGradient>
             </defs>
+            ${yTicks.map((tv) => {
+              const ty = Math.round((padT + plotH - (tv / maxM) * plotH) * 10) / 10;
+              return `<line x1="${padL}" y1="${ty}" x2="${W - padR}" y2="${ty}" stroke="var(--border)" stroke-width="1" />
+                      <text x="${padL - 6}" y="${ty + 3.5}" text-anchor="end" fill="var(--text-soft)" font-size="11">${tv}m</text>`;
+            }).join('')}
             <path d="${areaPath}" fill="url(#trendGrad)" />
-            <path d="${linePath}" fill="none" stroke="var(--accent-strong)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-            ${pts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="3.4" fill="var(--accent-strong)"><title>${esc(loc(p.w.title))}: ${p.w.durationMin} min${p.w.avgHr ? ` · ${p.w.avgHr} bpm` : ''}</title></circle>`).join('')}
-            ${hrLine ? `<path d="${hrLine}" fill="none" stroke="#fb7185" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round" />` : ''}
-            ${hrPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="2.8" fill="#fb7185"><title>${p.hr} bpm</title></circle>`).join('')}
+            <path d="${linePath}" fill="none" stroke="var(--accent-strong)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            ${pts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="4" fill="var(--accent-strong)"><title>${esc(loc(p.w.title))}: ${p.w.durationMin} min</title></circle>`).join('')}
+            <text x="${padL}" y="${H - 6}" fill="var(--text-soft)" font-size="11">${esc(pts[0].lbl)}</text>
+            <text x="${padL + plotW / 2}" y="${H - 6}" text-anchor="middle" fill="var(--text-soft)" font-size="11">${esc(pts[Math.floor(pts.length / 2)].lbl)}</text>
+            <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="var(--text-soft)" font-size="11">${esc(pts[pts.length - 1].lbl)}</text>
           </svg>
         </div>
       </section>
@@ -1263,7 +1323,9 @@
         ` : ''}
       </div>
 
-      <div class="grid-3" style="margin-bottom:14px;">
+      ${heatmapCard}
+
+      <div class="kpi-grid" style="margin-bottom:14px;">
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiWorkouts'))}</div><div class="kpi-val">${totalWorkouts}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiMinutes'))}</div><div class="kpi-val">${totalMin}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiCalories'))}</div><div class="kpi-val">${totalCal}</div></div>
@@ -1271,8 +1333,6 @@
         <div class="kpi-card"><div class="kpi-lbl">${totalDistKm > 0 ? (lang() === 'en' ? 'Distance' : 'Vzdialenosť') : esc(t('kpiHomeGym'))}</div><div class="kpi-val">${totalDistKm > 0 ? `${totalDistKm} km` : `${homeCount} / ${gymCount}`}</div></div>
         <div class="kpi-card"><div class="kpi-lbl">${esc(t('kpiLongestStreak'))}</div><div class="kpi-val">${weekly.longestWeeks} ${esc(t('weeksInRow'))}</div></div>
       </div>
-
-      ${heatmapCard}
 
       <section class="card">
         <div class="cal-header">
@@ -1548,11 +1608,8 @@
 
         ${enabled ? `
           <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
-              <div class="field" style="margin-bottom:0; max-width:160px;">
-                <label style="font-size:12px;">${lang() === 'en' ? 'Height (cm)' : 'Výška (cm)'}</label>
-                <input type="number" id="pf-height-cm" class="input tabular" min="100" max="240" value="${p.heightCm || ''}" placeholder="168" />
-              </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <div class="small muted">${p.heightCm ? `${lang() === 'en' ? 'Height' : 'Výška'}: <strong style="color:var(--text);">${p.heightCm} cm</strong>` : (lang() === 'en' ? 'Set height in basic profile above for BMI.' : 'Pre výpočet BMI doplň výšku v profile vyššie.')}</div>
               <button type="button" class="btn btn-primary btn-sm" data-action="open-body-measure">+ ${lang() === 'en' ? 'Add measurement' : 'Pridať meranie'}</button>
             </div>
 
@@ -2671,7 +2728,15 @@
     const pfGender = target.closest('[data-pf-gender]');
     if (pfGender) { syncDraftProfileInputs(); state.profile.gender = pfGender.dataset.pfGender; render(); return; }
     const pfAuto = target.closest('[data-pf-autonomy]');
-    if (pfAuto) { syncDraftProfileInputs(); state.profile.autonomy = pfAuto.dataset.pfAutonomy; render(); return; }
+    if (pfAuto) {
+      syncDraftProfileInputs();
+      state.profile.autonomy = pfAuto.dataset.pfAutonomy;
+      hybridFocus = null;
+      await persist();
+      refreshProposed();
+      render();
+      return;
+    }
     const pfGoal = target.closest('[data-pf-goal]');
     if (pfGoal) {
       syncDraftProfileInputs();
@@ -2985,6 +3050,10 @@
         const extId = actEl.dataset.extId;
         if (extId) dismissedWatchIds.add(extId);
         pendingWatchSuggestions = pendingWatchSuggestions.filter((x) => x.externalId !== extId);
+        render();
+      } else if (act === 'set-hybrid-focus') {
+        hybridFocus = actEl.dataset.focus || null;
+        refreshProposed(hybridFocus);
         render();
       } else if (act === 'apply-weight-preset') {
         const presets = {

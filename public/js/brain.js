@@ -346,6 +346,17 @@ window.TYCVIC_BRAIN = (() => {
           sk: 'Pilates na podložke v spojení s jednoručkami, expandermi a posilňovacím kolieskom.',
           en: 'Controlled mat Pilates blended with dumbbells, resistance bands, and ab wheel.'
         }
+      },
+      cardio_burn: {
+        muscles: ['legs', 'glutes', 'core', 'shoulders'],
+        title: {
+          sk: env === 'gym' ? 'Fitko: Spaľovanie a kondícia' : 'Doma: Spaľovanie a kondícia',
+          en: env === 'gym' ? 'Gym: Cardio & Metabolic Burn' : 'Home: Cardio & Metabolic Burn'
+        },
+        subtitle: {
+          sk: 'Dynamické intervaly a kondičné bloky pre vysoký výdaj energie.',
+          en: 'Dynamic intervals and conditioning blocks for high calorie burn.'
+        }
       }
     };
 
@@ -365,6 +376,7 @@ window.TYCVIC_BRAIN = (() => {
     const finPool = available.filter((e) => e.phase === 'finisher');
     const coolPool = available.filter((e) => e.phase === 'cooldown');
 
+    // RAMP Warm-up (Raise, Activate, Mobilize, Potentiate): 2-3 targeted drills
     const warmups = pickScored(warmPool, env === 'gym' && hasGymCardio ? 2 : 3, {
       preferredMuscles: meta.muscles,
       favorites: state.favorites,
@@ -373,8 +385,8 @@ window.TYCVIC_BRAIN = (() => {
       seedOffset
     });
 
-    // Anchor lifts first (2-3) for measurable progression + varied accessories (3-4)
-    const anchorCount = focus === 'pilates_strength' ? 2 : 3;
+    // ACSM/NSCA Order: 1) Heavy multi-joint anchor lifts first (while CNS is fresh)
+    const anchorCount = focus === 'pilates_strength' || focus === 'cardio_burn' ? 2 : 3;
     const anchors = pickScored(mainPool, anchorCount, {
       preferredMuscles: meta.muscles,
       favorites: state.favorites,
@@ -382,10 +394,11 @@ window.TYCVIC_BRAIN = (() => {
       usedIds,
       usedSwapGroups,
       preferAnchor: true,
-      preferStyle: focus === 'pilates_strength' ? 'pilates' : 'strength',
+      preferStyle: focus === 'pilates_strength' ? 'pilates' : (focus === 'cardio_burn' ? 'burn' : 'strength'),
       seedOffset
     });
 
+    // 2) Balanced accessories & unilateral/core work
     const accessories = pickScored(mainPool, Math.max(2, mainCount - anchors.length), {
       preferredMuscles: meta.muscles,
       favorites: state.favorites,
@@ -397,9 +410,10 @@ window.TYCVIC_BRAIN = (() => {
       seedOffset: seedOffset + 3
     });
 
+    // 3) Optional metabolic / core finisher (skipped on gentle energy)
     const finishers = energy === 'gentle'
       ? []
-      : pickScored(finPool, 1, {
+      : pickScored(finPool, focus === 'cardio_burn' ? 2 : 1, {
           preferredMuscles: meta.muscles,
           favorites: state.favorites,
           recentIds,
@@ -408,8 +422,10 @@ window.TYCVIC_BRAIN = (() => {
           seedOffset
         });
 
-    const cooldowns = pickScored(coolPool, 2, {
-      preferredMuscles: meta.muscles,
+    // 4) Targeted cool-down stretches matched specifically to muscles worked in this session
+    const workedMuscles = Array.from(new Set([...anchors, ...accessories].flatMap((e) => e.muscles || meta.muscles)));
+    const cooldowns = pickScored(coolPool, targetMin >= 50 ? 3 : 2, {
+      preferredMuscles: workedMuscles.length ? workedMuscles : meta.muscles,
       favorites: state.favorites,
       usedIds,
       usedSwapGroups,
