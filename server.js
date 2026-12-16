@@ -430,9 +430,7 @@ async function handleApi(req, res, urlObj) {
     const token = await ensureValidGoogleHealthToken(session);
     if (!token) return sendJson(res, 401, { error: 'Not authenticated' });
     try {
-      const sinceIso = new Date(Date.now() - 30 * 86400000).toISOString();
-      const filter = encodeURIComponent(`exercise.interval.start_time >= "${sinceIso}"`);
-      const exRes = await fetch(`https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints?filter=${filter}&pageSize=30`, {
+      const exRes = await fetch('https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints?pageSize=30', {
         headers: { Authorization: `Bearer ${token}` }
       });
       const exData = await exRes.json();
@@ -441,6 +439,9 @@ async function handleApi(req, res, urlObj) {
         return sendJson(res, exRes.status, { error: exData?.error?.message || 'Google Health API error', details: exData });
       }
       const rawPoints = Array.isArray(exData.dataPoints) ? exData.dataPoints : [];
+      if (rawPoints[0]) {
+        console.log('Google Health first exercise keys:', Object.keys(rawPoints[0]), Object.keys(rawPoints[0].exercise || {}));
+      }
       const parseDurSec = (s) => {
         if (!s) return 0;
         const m = String(s).match(/([\d.]+)s/);
