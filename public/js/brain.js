@@ -142,7 +142,7 @@ window.TYCVIC_BRAIN = (() => {
     if (!last) {
       let startWeight = 0;
       if (ex.weighted) {
-        const sw = (state.profile && state.profile.startingWeights) || {};
+        const sw = (profile && profile.startingWeights) || {};
         const primaryMuscle = (ex.muscles && ex.muscles[0]) || 'legs';
         let baseFromProfile = null;
         if (primaryMuscle === 'legs' && sw.legs) baseFromProfile = Number(sw.legs);
