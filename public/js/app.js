@@ -65,11 +65,11 @@
     }
     if (!activeInfoText) { el.innerHTML = ''; return; }
     el.innerHTML = `
-      <div class="info-popover-backdrop" data-action="close-info">
-        <div class="info-popover-card" onclick="event.stopPropagation()">
+      <div class="info-popover-backdrop" data-info-backdrop="1">
+        <div class="info-popover-card">
           <div class="info-popover-icon">i</div>
           <div class="info-popover-text">${esc(activeInfoText)}</div>
-          <button type="button" class="icon-circle" style="width:26px;height:26px;font-size:12px;" data-action="close-info">✕</button>
+          <button type="button" class="icon-circle" style="width:26px;height:26px;font-size:12px;" data-action="close-info" aria-label="${lang() === 'en' ? 'Close' : 'Zavrieť'}">✕</button>
         </div>
       </div>
     `;
@@ -423,7 +423,7 @@
               <span>TyCvič</span>
             </div>
             <div class="top-actions">
-              <button class="pill-btn" data-action="toggle-lang">${lang().toUpperCase()}</button>
+              <button class="pill-btn" data-action="toggle-lang" title="${lang() === 'sk' ? 'Prepnúť do angličtiny' : 'Switch to Slovak'}">🌐 ${lang() === 'sk' ? 'EN' : 'SK'}</button>
             </div>
           </header>
 
@@ -2079,6 +2079,12 @@
     if (infoEl) {
       e.stopPropagation();
       activeInfoText = t(infoEl.dataset.infoKey);
+      renderInfoCard();
+      return;
+    }
+
+    if (target.dataset && target.dataset.infoBackdrop) {
+      activeInfoText = null;
       renderInfoCard();
       return;
     }

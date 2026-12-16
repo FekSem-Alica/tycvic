@@ -43,7 +43,7 @@ window.TYCVIC_STORE = (() => {
         gymEquipment: [...DEFAULT_PROFILE.gymEquipment]
       },
       settings: { ...DEFAULT_SETTINGS },
-      favorites: ['Goblet_Squat', 'Stiff-Legged_Dumbbell_Deadlift', 'Dead_Bug', 'Ab_Roller', 'Machine_Bench_Press'],
+      favorites: [],
       hidden: [],
       customPlans: [],
       workouts: []
@@ -59,6 +59,7 @@ window.TYCVIC_STORE = (() => {
 
   function createDemoState() {
     const state = createEmptyState();
+    state.favorites = ['Goblet_Squat', 'Stiff-Legged_Dumbbell_Deadlift', 'Dead_Bug', 'Ab_Roller', 'Machine_Bench_Press'];
     state.profile = {
       ...DEFAULT_PROFILE,
       name: 'Alica',
