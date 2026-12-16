@@ -140,7 +140,33 @@ window.TYCVIC_BRAIN = (() => {
     const maxHomeDb = Number(profile.homeDumbbellMax || 12);
 
     if (!last) {
-      const startWeight = ex.weighted ? Math.min(ex.defaultWeight || 6, ex.env === 'home' ? Math.max(4, Math.min(ex.defaultWeight || 6, maxHomeDb)) : (ex.defaultWeight || 20)) : 0;
+      let startWeight = 0;
+      if (ex.weighted) {
+        const sw = (state.profile && state.profile.startingWeights) || {};
+        const primaryMuscle = (ex.muscles && ex.muscles[0]) || 'legs';
+        let baseFromProfile = null;
+        if (primaryMuscle === 'legs' && sw.legs) baseFromProfile = Number(sw.legs);
+        else if (primaryMuscle === 'glutes' && (sw.glutes || sw.legs)) baseFromProfile = Number(sw.glutes || sw.legs);
+        else if (primaryMuscle === 'back' && sw.back) baseFromProfile = Number(sw.back);
+        else if (primaryMuscle === 'chest' && sw.chest) baseFromProfile = Number(sw.chest);
+        else if ((primaryMuscle === 'arms' || primaryMuscle === 'shoulders') && sw.arms) baseFromProfile = Number(sw.arms);
+        else if (primaryMuscle === 'core' && sw.arms) baseFromProfile = Math.round(Number(sw.arms) * 0.8 * 2) / 2;
+
+        if (baseFromProfile && baseFromProfile > 0) {
+          // Smart scaling across all 873 exercises: machines/compound vs isolation
+          const eq = ex.equipment || [];
+          const isMachine = eq.includes('gym_machines') || eq.includes('cables');
+          const isCompound = Boolean(ex.anchor) || (ex.muscles && ex.muscles.length >= 2);
+          let mult = 1.0;
+          if (isMachine && isCompound) mult = 1.5;
+          else if (isMachine) mult = 1.15;
+          else if (!isCompound && !eq.includes('barbell')) mult = 0.75;
+          const rawW = Math.max(1, Math.round((baseFromProfile * mult) * 2) / 2);
+          startWeight = ex.env === 'home' ? Math.min(rawW, maxHomeDb) : rawW;
+        } else {
+          startWeight = Math.min(ex.defaultWeight || 6, ex.env === 'home' ? Math.max(4, Math.min(ex.defaultWeight || 6, maxHomeDb)) : (ex.defaultWeight || 20));
+        }
+      }
       return {
         last: null,
         suggestedWeight: startWeight,

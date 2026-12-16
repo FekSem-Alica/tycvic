@@ -255,6 +255,40 @@
               </div>
             `).join('')}
           </div>
+          ${(p.autonomy === 'custom' || (p.startingWeights && Object.values(p.startingWeights).some(Boolean))) ? (() => {
+            const sw = p.startingWeights || {};
+            return `
+              <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+                <div style="font-weight:700; font-size:13.5px; margin-bottom:4px;">
+                  🏋️ ${lang() === 'en' ? 'Starting weights (baseline for all 873 exercises)' : 'Východiskové váhy (od čoho sa odpichnúť)'}
+                </div>
+                <div class="soft small" style="margin-bottom:10px;">
+                  ${lang() === 'en'
+                    ? 'Set just 5 base weights (or pick a preset). TyCvič scales every new exercise automatically until you log your real weight.'
+                    : 'Stačí nastaviť 5 základných váh (alebo kliknúť úroveň). Aplikácia podľa nich prepočíta štartovaciu váhu pre všetkých 873 cvikov, kým nezapíšeš svoju reálnu.'}
+                </div>
+                <div class="chips-wrap" style="margin-bottom:10px;">
+                  <button type="button" class="chip" data-action="apply-weight-preset" data-preset="beginner">${lang() === 'en' ? 'Beginner' : 'Začiatočník'}</button>
+                  <button type="button" class="chip" data-action="apply-weight-preset" data-preset="intermediate">${lang() === 'en' ? 'Intermediate' : 'Stredná'}</button>
+                  <button type="button" class="chip" data-action="apply-weight-preset" data-preset="advanced">${lang() === 'en' ? 'Advanced' : 'Pokročilá'}</button>
+                </div>
+                <div class="grid-2" style="gap:8px;">
+                  ${[
+                    ['legs', lang() === 'en' ? 'Legs / Squat (kg)' : 'Nohy / Drep (kg)'],
+                    ['glutes', lang() === 'en' ? 'Glutes / Deadlift (kg)' : 'Zadok / Mŕtvy ťah (kg)'],
+                    ['back', lang() === 'en' ? 'Back / Rows (kg)' : 'Chrbát / Príťahy (kg)'],
+                    ['chest', lang() === 'en' ? 'Chest / Press (kg)' : 'Hrudník / Tlaky (kg)'],
+                    ['arms', lang() === 'en' ? 'Shoulders & Arms (kg)' : 'Ramená a paže (kg)']
+                  ].map(([k, lbl]) => `
+                    <div class="field" style="margin-bottom:0;">
+                      <label style="font-size:12px;">${esc(lbl)}</label>
+                      <input type="number" step="0.5" min="0" max="200" class="input tabular" data-sw-key="${k}" value="${sw[k] ?? ''}" placeholder="napr. ${k === 'legs' ? 10 : k === 'glutes' ? 14 : k === 'back' ? 8 : k === 'chest' ? 6 : 4}" />
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            `;
+          })() : ''}
         </div>
 
         <div class="profile-section">
@@ -796,35 +830,70 @@
     `;
   }
 
-  function renderHrSparklineSvg(samples, minHr, avgHr, maxHr) {
+  function renderHrSparklineSvg(samples, minHr, avgHr, maxHr, startedAt, durationMin) {
     if (!Array.isArray(samples) || samples.length < 3) return '';
-    const W = 400; const H = 84; const pad = 8;
-    const min = Math.min(...samples) - 6;
-    const max = Math.max(...samples) + 6;
-    const span = Math.max(12, max - min);
+    const W = 420; const H = 124; const padL = 32; const padR = 10; const padT = 10; const padB = 20;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const refMax = Math.max(188, maxHr || 0);
+    const yMin = Math.max(40, Math.floor((Math.min(...samples) - 10) / 10) * 10);
+    const yMax = Math.ceil((Math.max(...samples, avgHr || 0) + 10) / 10) * 10;
+    const span = Math.max(30, yMax - yMin);
+    const zoneColor = (bpm) => {
+      const r = bpm / refMax;
+      if (r < 0.60) return '#64748b';
+      if (r < 0.70) return '#38bdf8';
+      if (r < 0.80) return '#10d9b8';
+      if (r < 0.90) return '#f59e0b';
+      return '#f43f5e';
+    };
     const pts = samples.map((v, i) => {
-      const x = pad + (i / (samples.length - 1)) * (W - pad * 2);
-      const y = H - pad - ((v - min) / span) * (H - pad * 2);
-      return [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+      const x = padL + (i / (samples.length - 1)) * plotW;
+      const y = padT + plotH - ((v - yMin) / span) * plotH;
+      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, v };
     });
-    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0]},${p[1]}`).join(' ');
-    const areaPath = `${linePath} L${pts[pts.length - 1][0]},${H - pad} L${pts[0][0]},${H - pad} Z`;
+    const yTicks = [yMin, Math.round(yMin + span * 0.33), Math.round(yMin + span * 0.66), yMax];
+    const avgY = avgHr ? Math.round((padT + plotH - ((avgHr - yMin) / span) * plotH) * 10) / 10 : null;
+    const areaPath = `M${pts[0].x},${pts[0].y} ` + pts.slice(1).map((p) => `L${p.x},${p.y}`).join(' ') + ` L${pts[pts.length - 1].x},${padT + plotH} L${pts[0].x},${padT + plotH} Z`;
     const gradId = 'hrg_' + Math.random().toString(36).slice(2, 7);
+    const segs = [];
+    for (let i = 1; i < pts.length; i++) {
+      const midHr = (pts[i - 1].v + pts[i].v) / 2;
+      segs.push(`<line x1="${pts[i - 1].x}" y1="${pts[i - 1].y}" x2="${pts[i].x}" y2="${pts[i].y}" stroke="${zoneColor(midHr)}" stroke-width="2.4" stroke-linecap="round" />`);
+    }
+    let startLbl = '0:00'; let midLbl = ''; let endLbl = durationMin ? `${Math.floor(durationMin / 60)}:${String(durationMin % 60).padStart(2, '0')}` : '';
+    if (startedAt && durationMin) {
+      const st = new Date(startedAt);
+      const en = new Date(st.getTime() + durationMin * 60000);
+      const md = new Date(st.getTime() + (durationMin / 2) * 60000);
+      const f = (dt) => `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      startLbl = f(st); midLbl = f(md); endLbl = f(en);
+    }
     return `
       <div class="trend-chart-wrap" style="margin-top:8px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; font-size:11.5px;" class="muted tabular">
-          <span>❤ ${lang() === 'en' ? 'Heart rate curve' : 'Priebeh tepu'}</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-size:12px;" class="muted tabular">
+          <strong style="color:var(--text);">❤ ${lang() === 'en' ? 'Heart rate curve' : 'Priebeh tepu'}</strong>
           <span>${minHr ? `min ${minHr} · ` : ''}${avgHr ? `Ø ${avgHr} · ` : ''}${maxHr ? `max ${maxHr} bpm` : ''}</span>
         </div>
-        <svg viewBox="0 0 ${W} ${H}" class="hr-spark-svg" preserveAspectRatio="none">
+        <svg viewBox="0 0 ${W} ${H}" class="hr-spark-svg" style="height:128px;">
           <defs>
             <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.42" />
-              <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.02" />
+              <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.24" />
+              <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.12" />
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02" />
             </linearGradient>
           </defs>
+          ${yTicks.map((tv) => {
+            const ty = Math.round((padT + plotH - ((tv - yMin) / span) * plotH) * 10) / 10;
+            return `<line x1="${padL}" y1="${ty}" x2="${W - padR}" y2="${ty}" stroke="var(--border)" stroke-width="1" />
+                    <text x="${padL - 5}" y="${ty + 3}" text-anchor="end" fill="var(--text-soft)" font-size="9.5">${tv}</text>`;
+          }).join('')}
           <path d="${areaPath}" fill="url(#${gradId})" />
-          <path d="${linePath}" fill="none" stroke="#fb7185" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+          ${avgY ? `<line x1="${padL}" y1="${avgY}" x2="${W - padR}" y2="${avgY}" stroke="rgba(248,250,252,0.55)" stroke-width="1.2" stroke-dasharray="4 3" />` : ''}
+          ${segs.join('')}
+          <text x="${padL}" y="${H - 4}" fill="var(--text-soft)" font-size="9.5">${esc(startLbl)}</text>
+          ${midLbl ? `<text x="${padL + plotW / 2}" y="${H - 4}" text-anchor="middle" fill="var(--text-soft)" font-size="9.5">${esc(midLbl)}</text>` : ''}
+          ${endLbl ? `<text x="${W - padR}" y="${H - 4}" text-anchor="end" fill="var(--text-soft)" font-size="9.5">${esc(endLbl)}</text>` : ''}
         </svg>
       </div>
     `;
@@ -1321,6 +1390,9 @@
         const extraMeta = [
           w.distanceKm ? `📍 ${w.distanceKm} km` : '',
           w.avgPace ? `⚡ ${formatPace(w.avgPace)}` : '',
+          w.steps ? `👣 ${w.steps.toLocaleString()} ${lang() === 'en' ? 'steps' : 'krokov'}` : '',
+          w.zoneMinutes ? `🔥 ${w.zoneMinutes} ${lang() === 'en' ? 'zone min' : 'zónových min'}` : '',
+          w.cardioLoad ? `💪 ${lang() === 'en' ? 'Cardio load' : 'Kardiozáťaž'} ${w.cardioLoad}` : '',
           w.elevationGain ? `⛰ +${w.elevationGain} m` : '',
           w.avgCadence ? `👟 ${w.avgCadence} spm` : ''
         ].filter(Boolean);
@@ -1332,13 +1404,16 @@
                 <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:4px;">
                   <span class="badge badge-accent">${esc(w.env === 'gym' ? t('envGym') : w.env === 'home' ? t('envHome') : (w.sportType || t('envOther')))}</span>
                   ${w.source === 'merged' ? `<span class="badge badge-accent">⌚ ${esc(t('mergedBadge'))}${w.watchSource ? ` · ${esc(w.watchSource)}` : ''}</span>` : ''}
-                  ${w.source === 'watch' ? `<span class="badge badge-amber">⌚ ${esc(w.watchSource || t('watchOnlyBadge'))}</span>` : ''}
+                  ${w.source === 'watch' ? `<span class="badge badge-amber">⌚ ${esc(w.watchSource === 'Garmin/TCX' ? (lang() === 'en' ? 'Watch' : 'Hodinky') : (w.watchSource || t('watchOnlyBadge')))}</span>` : ''}
                   ${w.sauna && w.sauna.cycles && w.sauna.cycles.length ? `<span class="badge badge-amber">♨ ${w.sauna.cycles.length}×</span>` : ''}
                   <span class="soft small tabular">${esc(dateFmt)}</span>
                 </div>
                 <div style="font-weight:700; font-size:16.5px;">${esc(loc(w.title))}</div>
               </div>
-              <button class="icon-circle" type="button" style="flex-shrink:0;">${isOpen ? '▴' : '▾'}</button>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                <button class="icon-circle" type="button" data-action="edit-history-item" data-id="${esc(w.id)}" title="${lang() === 'en' ? 'Rename / edit' : 'Premenovať / upraviť'}">✎</button>
+                <button class="icon-circle" type="button">${isOpen ? '▴' : '▾'}</button>
+              </div>
             </div>
 
             <div class="history-metrics" style="cursor:pointer;" data-action="toggle-history-item" data-id="${esc(w.id)}">
@@ -1365,7 +1440,7 @@
             ${isOpen ? `
               <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
                 ${extraMeta.length ? `<div class="chips-wrap" style="margin-bottom:10px;">${extraMeta.map((m) => `<span class="badge tabular">${esc(m)}</span>`).join('')}</div>` : ''}
-                ${w.hrSamples && w.hrSamples.length >= 3 ? renderHrSparklineSvg(w.hrSamples, w.minHr, w.avgHr, w.maxHr) : ''}
+                ${w.hrSamples && w.hrSamples.length >= 3 ? renderHrSparklineSvg(w.hrSamples, w.minHr, w.avgHr, w.maxHr, w.startedAt, w.durationMin) : ''}
                 ${wZones ? `
                   <div style="margin-top:12px;">
                     <div class="soft small" style="font-weight:600; margin-bottom:4px;">❤ ${lang() === 'en' ? 'Heart Rate Zones' : 'Tepové zóny'}</div>
@@ -1419,6 +1494,124 @@
   }
 
   // ===================== TAB 5: DEDICATED PROFILE & SETTINGS TAB (NO LONGER HIDDEN!) =====================
+  function renderBodyTrackingSection() {
+    const p = state.profile;
+    const enabled = Boolean(p.trackBody);
+    const list = (state.bodyMeasurements || []).slice().sort((a, b) => new Date(b.date) - new Date(a.date));
+    const latest = list[0] || null;
+    const oldest = list.length > 1 ? list[list.length - 1] : null;
+    const hM = p.heightCm ? Number(p.heightCm) / 100 : null;
+    const bmi = (latest && latest.weightKg && hM && hM > 0.5) ? Math.round((latest.weightKg / (hM * hM)) * 10) / 10 : null;
+
+    let weightChart = '';
+    const wPts = list.filter((m) => m.weightKg).slice(0, 12).reverse();
+    if (wPts.length >= 2) {
+      const W = 380; const H = 80; const pad = 12;
+      const vals = wPts.map((m) => Number(m.weightKg));
+      const minV = Math.min(...vals) - 1; const maxV = Math.max(...vals) + 1;
+      const span = Math.max(2, maxV - minV);
+      const pts = wPts.map((m, i) => {
+        const x = pad + (i / (wPts.length - 1)) * (W - pad * 2);
+        const y = H - pad - ((Number(m.weightKg) - minV) / span) * (H - pad * 2);
+        return [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+      });
+      const d = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt[0]},${pt[1]}`).join(' ');
+      weightChart = `
+        <div class="trend-chart-wrap" style="margin:10px 0;">
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:76px; display:block;">
+            <path d="${d}" fill="none" stroke="var(--accent-strong)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+            ${pts.map((pt, i) => `<circle cx="${pt[0]}" cy="${pt[1]}" r="3.4" fill="var(--accent-strong)"><title>${wPts[i].date}: ${wPts[i].weightKg} kg</title></circle>`).join('')}
+          </svg>
+        </div>
+      `;
+    }
+
+    const fmtDiff = (cur, prev, unit) => {
+      if (cur == null || prev == null) return '';
+      const d = Math.round((cur - prev) * 10) / 10;
+      if (d === 0) return '';
+      return ` <span class="soft" style="font-size:11px;">(${d > 0 ? '+' : ''}${d}${unit})</span>`;
+    };
+
+    return `
+      <section class="profile-section" style="margin-top:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+          <div>
+            <h3 style="margin-bottom:2px;">📏 ${lang() === 'en' ? 'Body measurements & composition' : 'Sledovanie tela a meraní'}</h3>
+            <div class="soft small">${lang() === 'en' ? 'Optional: height, weight, InBody / smart scale & tape measurements.' : 'Voliteľné: výška, hmotnosť, zloženie tela (InBody / váha) a obvody.'}</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="pf-track-body" ${enabled ? 'checked' : ''} />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        ${enabled ? `
+          <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+            <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <div class="field" style="margin-bottom:0; max-width:160px;">
+                <label style="font-size:12px;">${lang() === 'en' ? 'Height (cm)' : 'Výška (cm)'}</label>
+                <input type="number" id="pf-height-cm" class="input tabular" min="100" max="240" value="${p.heightCm || ''}" placeholder="168" />
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" data-action="open-body-measure">+ ${lang() === 'en' ? 'Add measurement' : 'Pridať meranie'}</button>
+            </div>
+
+            ${latest ? `
+              <div class="history-metrics" style="margin-top:0;">
+                <div>
+                  <div class="history-metric-val">${latest.weightKg != null ? `${latest.weightKg} kg` : '—'}${fmtDiff(latest.weightKg, oldest?.weightKg, '')}</div>
+                  <div class="history-metric-lbl">${lang() === 'en' ? 'Weight' : 'Hmotnosť'}${bmi ? ` · BMI ${bmi}` : ''}</div>
+                </div>
+                <div>
+                  <div class="history-metric-val">${latest.bodyFatPct != null ? `${latest.bodyFatPct}%` : '—'}${fmtDiff(latest.bodyFatPct, oldest?.bodyFatPct, '%')}</div>
+                  <div class="history-metric-lbl">${lang() === 'en' ? 'Body fat' : 'Telesný tuk'}</div>
+                </div>
+                <div>
+                  <div class="history-metric-val">${latest.muscleKg != null ? `${latest.muscleKg} kg` : '—'}${fmtDiff(latest.muscleKg, oldest?.muscleKg, '')}</div>
+                  <div class="history-metric-lbl">${lang() === 'en' ? 'Muscle mass' : 'Svalová hmota'}</div>
+                </div>
+                <div>
+                  <div class="history-metric-val">${latest.waistCm != null ? `${latest.waistCm} cm` : '—'}${fmtDiff(latest.waistCm, oldest?.waistCm, '')}</div>
+                  <div class="history-metric-lbl">${lang() === 'en' ? 'Waist' : 'Pás'}</div>
+                </div>
+              </div>
+              ${weightChart}
+              <div style="margin-top:10px;">
+                ${list.slice(0, 6).map((m) => {
+                  const parts = [
+                    m.weightKg != null ? `${m.weightKg} kg` : '',
+                    m.bodyFatPct != null ? `${lang() === 'en' ? 'fat' : 'tuk'} ${m.bodyFatPct}%` : '',
+                    m.muscleKg != null ? `${lang() === 'en' ? 'muscle' : 'svaly'} ${m.muscleKg} kg` : '',
+                    m.visceralFat != null ? `${lang() === 'en' ? 'visc.' : 'visc.'} ${m.visceralFat}` : '',
+                    m.waterPct != null ? `${lang() === 'en' ? 'water' : 'voda'} ${m.waterPct}%` : '',
+                    m.bmrKcal != null ? `BMR ${m.bmrKcal}` : '',
+                    m.chestCm != null ? `${lang() === 'en' ? 'chest' : 'hrudník'} ${m.chestCm} cm` : '',
+                    m.waistCm != null ? `${lang() === 'en' ? 'waist' : 'pás'} ${m.waistCm} cm` : '',
+                    m.hipsCm != null ? `${lang() === 'en' ? 'hips' : 'boky'} ${m.hipsCm} cm` : '',
+                    m.thighCm != null ? `${lang() === 'en' ? 'thigh' : 'stehno'} ${m.thighCm} cm` : '',
+                    m.armCm != null ? `${lang() === 'en' ? 'arm' : 'rameno'} ${m.armCm} cm` : '',
+                    m.calfCm != null ? `${lang() === 'en' ? 'calf' : 'lýtko'} ${m.calfCm} cm` : ''
+                  ].filter(Boolean);
+                  return `
+                    <div class="ex-list-item" style="background:var(--bg-soft); padding:9px 12px;">
+                      <div class="ex-list-head">
+                        <div>
+                          <div class="ex-name small tabular">${esc(m.date)}</div>
+                          <div class="ex-meta tabular">${esc(parts.join(' · '))}</div>
+                        </div>
+                        <button type="button" class="icon-circle" style="width:28px;height:28px;font-size:12px;" data-action="delete-body-measure" data-id="${esc(m.id)}" title="${lang() === 'en' ? 'Delete' : 'Zmazať'}">✕</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : `<div class="soft small">${lang() === 'en' ? 'No measurements yet. Tap "+ Add measurement" to log your first baseline.' : 'Zatiaľ žiadne merania. Klikni na „+ Pridať meranie“ a ulož si prvý základ.'}</div>`}
+          </div>
+        ` : ''}
+      </section>
+    `;
+  }
+
   function renderProfileTab() {
     const palettes = [
       ['teal', '#14b8a6'],
@@ -1463,6 +1656,9 @@
 
       <!-- Full Editable Profile Directly Here -->
       ${renderProfileSections(true)}
+
+      <!-- Optional Body Measurements & Composition (InBody / Scale / Tape) -->
+      ${renderBodyTrackingSection()}
 
       <!-- Appearance & Athletic Color Palettes -->
       <section class="profile-section" style="margin-top:14px;">
@@ -2208,6 +2404,89 @@
           `}
         </div>
       `;
+    } else if (modal.type === 'edit-history') {
+      const w = (state.workouts || []).find((x) => x.id === modal.data.id);
+      if (!w) { modal = null; return; }
+      body = `
+        <div class="modal-head">
+          <h2 style="font-size:19px;">${lang() === 'en' ? 'Edit activity' : 'Upraviť / premenovať aktivitu'}</h2>
+          <button class="icon-circle" data-action="close-modal">✕</button>
+        </div>
+        <form id="edit-history-form" data-id="${esc(w.id)}">
+          <div class="field">
+            <label>${esc(t('activityTitle'))}</label>
+            <input class="input" name="title" required value="${esc(loc(w.title))}" placeholder="${lang() === 'en' ? 'e.g. Floorball, Running...' : 'napr. Florbal, Beh, Turistika...'}" />
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>${lang() === 'en' ? 'Category' : 'Kategória'}</label>
+              <select class="input" name="env">
+                <option value="other" ${w.env === 'other' ? 'selected' : ''}>${esc(t('envOther'))}</option>
+                <option value="home" ${w.env === 'home' ? 'selected' : ''}>${esc(t('envHome'))}</option>
+                <option value="gym" ${w.env === 'gym' ? 'selected' : ''}>${esc(t('envGym'))}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>${lang() === 'en' ? 'Distance (km)' : 'Vzdialenosť (km)'}</label>
+              <input class="input tabular" type="number" step="0.01" min="0" name="distanceKm" value="${w.distanceKm ?? ''}" />
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label>${esc(t('kpiMinutes'))}</label>
+              <input class="input tabular" type="number" min="1" name="durationMin" value="${w.durationMin || 30}" />
+            </div>
+            <div class="field">
+              <label>${esc(t('kpiCalories'))}</label>
+              <input class="input tabular" type="number" min="0" name="calories" value="${w.calories || 0}" />
+            </div>
+            <div class="field">
+              <label>${esc(t('kpiAvgHr'))}</label>
+              <input class="input tabular" type="number" min="40" max="220" name="avgHr" value="${w.avgHr ?? ''}" />
+            </div>
+          </div>
+          <div class="btn-row" style="justify-content:flex-end; margin-top:12px;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">${esc(t('closeBtn'))}</button>
+            <button type="submit" class="btn btn-primary btn-sm">${esc(t('saveBtn'))}</button>
+          </div>
+        </form>
+      `;
+    } else if (modal.type === 'body-measure') {
+      const today = new Date().toISOString().slice(0, 10);
+      body = `
+        <div class="modal-head">
+          <h2 style="font-size:19px;">📏 ${lang() === 'en' ? 'New body measurement' : 'Nové meranie tela'}</h2>
+          <button class="icon-circle" data-action="close-modal">✕</button>
+        </div>
+        <form id="body-measure-form">
+          <div class="field">
+            <label>${lang() === 'en' ? 'Date' : 'Dátum'}</label>
+            <input class="input tabular" type="date" name="date" required value="${today}" />
+          </div>
+          <div class="soft small" style="font-weight:700; margin:10px 0 6px;">${lang() === 'en' ? 'Scale / InBody composition (all optional)' : 'Váha a zloženie tela / InBody (všetko voliteľné)'}</div>
+          <div class="grid-3">
+            <div class="field"><label>${lang() === 'en' ? 'Weight (kg)' : 'Hmotnosť (kg)'}</label><input class="input tabular" type="number" step="0.1" name="weightKg" placeholder="62.5" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Body fat (%)' : 'Tuk (%)'}</label><input class="input tabular" type="number" step="0.1" name="bodyFatPct" placeholder="24.0" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Muscle (kg)' : 'Svaly (kg)'}</label><input class="input tabular" type="number" step="0.1" name="muscleKg" placeholder="26.5" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Visceral fat' : 'Viscerálny tuk'}</label><input class="input tabular" type="number" step="1" name="visceralFat" placeholder="4" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Water (%)' : 'Voda (%)'}</label><input class="input tabular" type="number" step="0.1" name="waterPct" placeholder="55.0" /></div>
+            <div class="field"><label>BMR (kcal)</label><input class="input tabular" type="number" step="1" name="bmrKcal" placeholder="1420" /></div>
+          </div>
+          <div class="soft small" style="font-weight:700; margin:10px 0 6px;">${lang() === 'en' ? 'Tape circumferences (cm, optional)' : 'Obvody tela metrom (cm, voliteľné)'}</div>
+          <div class="grid-3">
+            <div class="field"><label>${lang() === 'en' ? 'Chest' : 'Hrudník'}</label><input class="input tabular" type="number" step="0.5" name="chestCm" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Waist' : 'Pás'}</label><input class="input tabular" type="number" step="0.5" name="waistCm" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Hips' : 'Boky'}</label><input class="input tabular" type="number" step="0.5" name="hipsCm" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Thigh' : 'Stehno'}</label><input class="input tabular" type="number" step="0.5" name="thighCm" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Arm / Biceps' : 'Rameno'}</label><input class="input tabular" type="number" step="0.5" name="armCm" /></div>
+            <div class="field"><label>${lang() === 'en' ? 'Calf' : 'Lýtko'}</label><input class="input tabular" type="number" step="0.5" name="calfCm" /></div>
+          </div>
+          <div class="btn-row" style="justify-content:flex-end; margin-top:12px;">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">${esc(t('closeBtn'))}</button>
+            <button type="submit" class="btn btn-primary btn-sm">${esc(t('saveBtn'))}</button>
+          </div>
+        </form>
+      `;
     } else if (modal.type === 'log-other') {
       const nowLocal = modal.data?.date ? `${modal.data.date}T17:30` : new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
       const isWatch = Boolean(modal.data?.isWatch);
@@ -2707,6 +2986,32 @@
         if (extId) dismissedWatchIds.add(extId);
         pendingWatchSuggestions = pendingWatchSuggestions.filter((x) => x.externalId !== extId);
         render();
+      } else if (act === 'apply-weight-preset') {
+        const presets = {
+          beginner: { legs: 6, glutes: 8, back: 5, chest: 4, arms: 3 },
+          intermediate: { legs: 10, glutes: 14, back: 8, chest: 6, arms: 4 },
+          advanced: { legs: 16, glutes: 22, back: 12, chest: 10, arms: 6 }
+        };
+        const chosen = presets[actEl.dataset.preset];
+        if (chosen) {
+          state.profile.startingWeights = { ...chosen };
+          await persist();
+          refreshProposed();
+          showToast(t('toastSaved'));
+          render();
+        }
+      } else if (act === 'edit-history-item') {
+        e.stopPropagation();
+        modal = { type: 'edit-history', data: { id: actEl.dataset.id } };
+        renderModal();
+      } else if (act === 'open-body-measure') {
+        modal = { type: 'body-measure', data: {} };
+        renderModal();
+      } else if (act === 'delete-body-measure') {
+        const mid = actEl.dataset.id;
+        state.bodyMeasurements = (state.bodyMeasurements || []).filter((m) => m.id !== mid);
+        await persist();
+        render();
       } else if (act === 'close-modal') {
         modal = null;
         renderModal();
@@ -3079,6 +3384,27 @@
     if (tEl.id === 'pf-gym-enabled') { syncDraftProfileInputs(); state.profile.gymEnabled = tEl.checked; render(); return; }
     if (tEl.id === 'pf-pilates') { state.profile.includePilatesHome = tEl.checked; return; }
     if (tEl.id === 'pf-nojump') { state.profile.preferNoJump = tEl.checked; return; }
+    if (tEl.id === 'pf-track-body') {
+      state.profile.trackBody = tEl.checked;
+      await persist();
+      render();
+      return;
+    }
+    if (tEl.id === 'pf-height-cm') {
+      const v = parseFloat(tEl.value);
+      state.profile.heightCm = (!Number.isNaN(v) && v >= 100 && v <= 240) ? v : null;
+      await persist();
+      render();
+      return;
+    }
+    if (tEl.dataset && tEl.dataset.swKey) {
+      state.profile.startingWeights = state.profile.startingWeights || {};
+      const v = parseFloat(tEl.value);
+      state.profile.startingWeights[tEl.dataset.swKey] = (!Number.isNaN(v) && v > 0) ? v : null;
+      await persist();
+      refreshProposed();
+      return;
+    }
 
     if (tEl.id === 'watch-file-input' && tEl.files && tEl.files[0]) {
       const file = tEl.files[0];
@@ -3129,6 +3455,62 @@
       refreshProposed();
       if (screen === 'profile') { screen = 'app'; activeTab = 'workout'; }
       showToast(t('profileSaved'));
+      render();
+      return;
+    }
+
+    if (form.id === 'edit-history-form') {
+      e.preventDefault();
+      const wid = form.dataset.id;
+      const w = (state.workouts || []).find((x) => x.id === wid);
+      if (w) {
+        const fd = new FormData(form);
+        const title = String(fd.get('title') || '').trim();
+        if (title) w.title = { sk: title, en: title };
+        const envVal = String(fd.get('env') || 'other');
+        w.env = envVal;
+        if (envVal === 'other' && title) w.sportType = title;
+        const dur = Number(fd.get('durationMin'));
+        if (dur > 0) w.durationMin = Math.round(dur);
+        const cal = Number(fd.get('calories'));
+        if (!Number.isNaN(cal) && cal >= 0) w.calories = Math.round(cal);
+        const hr = Number(fd.get('avgHr'));
+        w.avgHr = hr >= 40 ? Math.round(hr) : null;
+        const dist = parseFloat(fd.get('distanceKm'));
+        w.distanceKm = (!Number.isNaN(dist) && dist > 0) ? Math.round(dist * 100) / 100 : null;
+        await persist();
+        modal = null;
+        showToast(t('toastSaved'));
+        render();
+      }
+      return;
+    }
+
+    if (form.id === 'body-measure-form') {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const numOrNull = (k) => { const v = parseFloat(fd.get(k)); return Number.isNaN(v) ? null : v; };
+      const rec = {
+        id: 'bm_' + Date.now(),
+        date: String(fd.get('date') || new Date().toISOString().slice(0, 10)),
+        weightKg: numOrNull('weightKg'),
+        bodyFatPct: numOrNull('bodyFatPct'),
+        muscleKg: numOrNull('muscleKg'),
+        visceralFat: numOrNull('visceralFat'),
+        waterPct: numOrNull('waterPct'),
+        bmrKcal: numOrNull('bmrKcal'),
+        chestCm: numOrNull('chestCm'),
+        waistCm: numOrNull('waistCm'),
+        hipsCm: numOrNull('hipsCm'),
+        thighCm: numOrNull('thighCm'),
+        armCm: numOrNull('armCm'),
+        calfCm: numOrNull('calfCm')
+      };
+      state.bodyMeasurements = state.bodyMeasurements || [];
+      state.bodyMeasurements.unshift(rec);
+      await persist();
+      modal = null;
+      showToast(t('toastSaved'));
       render();
       return;
     }

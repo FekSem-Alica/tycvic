@@ -1,17 +1,17 @@
-const CACHE_NAME = 'tycvic-v13';
+const CACHE_NAME = 'tycvic-v14';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './icons/icon.svg',
   './css/styles.css?v=13',
-  './js/i18n.js?v=11',
+  './js/i18n.js?v=14',
   './js/animations.js?v=11',
   './js/bodymap.js?v=11',
-  './js/store.js?v=13',
-  './js/brain.js?v=11',
+  './js/store.js?v=14',
+  './js/brain.js?v=14',
   './js/audio.js?v=11',
-  './js/app.js?v=13',
+  './js/app.js?v=14',
   './data/exercises.json?v=11'
 ];
 

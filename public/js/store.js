@@ -20,7 +20,10 @@ window.TYCVIC_STORE = (() => {
     gymEquipment: ['gym_machines', 'cables', 'dumbbells'],
     gymCardioMachines: ['cardio_treadmill', 'cardio_stairs', 'cardio_rower', 'cardio_elliptical', 'cardio_bike'],
     includePilatesHome: true,
-    preferNoJump: true
+    preferNoJump: true,
+    trackBody: false,
+    heightCm: null,
+    startingWeights: { legs: null, glutes: null, back: null, chest: null, arms: null }
   };
 
   const DEFAULT_SETTINGS = {
@@ -46,7 +49,8 @@ window.TYCVIC_STORE = (() => {
       favorites: [],
       hidden: [],
       customPlans: [],
-      workouts: []
+      workouts: [],
+      bodyMeasurements: []
     };
   }
 
@@ -294,12 +298,17 @@ window.TYCVIC_STORE = (() => {
     return {
       ...base,
       ...raw,
-      profile: { ...base.profile, ...(raw.profile || {}) },
+      profile: {
+        ...base.profile,
+        ...(raw.profile || {}),
+        startingWeights: { ...base.profile.startingWeights, ...((raw.profile && raw.profile.startingWeights) || {}) }
+      },
       settings: mergedSettings,
       favorites: Array.isArray(raw.favorites) ? raw.favorites : base.favorites,
       hidden: Array.isArray(raw.hidden) ? raw.hidden : [],
       customPlans: Array.isArray(raw.customPlans) ? raw.customPlans : [],
-      workouts: Array.isArray(raw.workouts) ? raw.workouts : []
+      workouts: Array.isArray(raw.workouts) ? raw.workouts : [],
+      bodyMeasurements: Array.isArray(raw.bodyMeasurements) ? raw.bodyMeasurements : []
     };
   }
 
@@ -423,11 +432,14 @@ window.TYCVIC_STORE = (() => {
       if (watchItem.elevationGain) match.elevationGain = watchItem.elevationGain;
       if (watchItem.avgCadence) match.avgCadence = watchItem.avgCadence;
       if (watchItem.avgPace) match.avgPace = watchItem.avgPace;
+      if (watchItem.steps) match.steps = watchItem.steps;
+      if (watchItem.zoneMinutes) match.zoneMinutes = watchItem.zoneMinutes;
+      if (watchItem.cardioLoad) match.cardioLoad = watchItem.cardioLoad;
       if (watchItem.sportType) match.sportType = watchItem.sportType;
       if (watchItem.sufferScore) match.sufferScore = watchItem.sufferScore;
       if (watchItem.durationMin && watchItem.durationMin > 5) match.durationMin = watchItem.durationMin;
       match.source = 'merged';
-      match.watchSource = watchItem.watchSource || watchItem.source || 'Watch';
+      match.watchSource = watchItem.watchSource || watchItem.source || 'Hodinky';
       if (watchItem.externalId) match.externalId = watchItem.externalId;
       return { merged: true, added: false, workout: match };
     }
@@ -450,10 +462,13 @@ window.TYCVIC_STORE = (() => {
       elevationGain: watchItem.elevationGain || null,
       avgCadence: watchItem.avgCadence || null,
       avgPace: watchItem.avgPace || null,
+      steps: watchItem.steps || null,
+      zoneMinutes: watchItem.zoneMinutes || null,
+      cardioLoad: watchItem.cardioLoad || null,
       sportType: watchItem.sportType || null,
       sufferScore: watchItem.sufferScore || null,
       source: 'watch',
-      watchSource: watchItem.watchSource || watchItem.source || 'Watch',
+      watchSource: watchItem.watchSource || watchItem.source || 'Hodinky',
       muscles: watchItem.muscles || [],
       exercises: []
     };
@@ -496,11 +511,25 @@ window.TYCVIC_STORE = (() => {
     const parser = new DOMParser();
     const doc = parser.parseFromString(text, 'application/xml');
     if (lower.endsWith('.tcx')) {
+      const sportMap = {
+        other: { sk: 'Iný pohyb', en: 'Other activity' },
+        running: { sk: 'Beh', en: 'Running' },
+        biking: { sk: 'Bicykel', en: 'Cycling' },
+        cycling: { sk: 'Bicykel', en: 'Cycling' },
+        walking: { sk: 'Chôdza', en: 'Walking' },
+        swimming: { sk: 'Plávanie', en: 'Swimming' },
+        hiking: { sk: 'Turistika', en: 'Hiking' }
+      };
       return Array.from(doc.getElementsByTagName('Activity')).map((act, idx) => {
-        const sport = act.getAttribute('Sport') || 'Workout';
+        const sport = (act.getAttribute('Sport') || 'Other').trim();
+        const titleObj = sportMap[sport.toLowerCase()] || { sk: sport, en: sport };
         const idNode = act.getElementsByTagName('Id')[0];
         const startedAt = idNode ? idNode.textContent.trim() : new Date().toISOString();
-        let totalSec = 0; let totalCal = 0; let totalDistM = 0;
+        const creatorNode = act.getElementsByTagName('Creator')[0];
+        const creatorNameNode = creatorNode ? creatorNode.getElementsByTagName('Name')[0] : null;
+        const deviceName = creatorNameNode && creatorNameNode.textContent.trim() ? creatorNameNode.textContent.trim() : 'Hodinky';
+
+        let totalSec = 0; let totalCal = 0; let lapDistM = 0; let maxTpDistM = 0; let totalSteps = 0;
         const hrs = []; const cadences = []; const alts = [];
         Array.from(act.getElementsByTagName('Lap')).forEach((lap) => {
           const t = lap.getElementsByTagName('TotalTimeSeconds')[0];
@@ -508,7 +537,7 @@ window.TYCVIC_STORE = (() => {
           const d = lap.getElementsByTagName('DistanceMeters')[0];
           if (t) totalSec += parseFloat(t.textContent) || 0;
           if (c) totalCal += parseFloat(c.textContent) || 0;
-          if (d) totalDistM += parseFloat(d.textContent) || 0;
+          if (d) lapDistM += parseFloat(d.textContent) || 0;
         });
         Array.from(act.getElementsByTagName('Trackpoint')).forEach((tp) => {
           const hNode = tp.getElementsByTagName('HeartRateBpm')[0];
@@ -516,6 +545,11 @@ window.TYCVIC_STORE = (() => {
             const v = hNode.getElementsByTagName('Value')[0];
             const num = v ? parseFloat(v.textContent) : NaN;
             if (!Number.isNaN(num) && num > 30) hrs.push(num);
+          }
+          const dNode = tp.getElementsByTagName('DistanceMeters')[0];
+          if (dNode) {
+            const dm = parseFloat(dNode.textContent);
+            if (!Number.isNaN(dm) && dm > maxTpDistM) maxTpDistM = dm;
           }
           const altNode = tp.getElementsByTagName('AltitudeMeters')[0];
           if (altNode) {
@@ -528,33 +562,48 @@ window.TYCVIC_STORE = (() => {
             if (!Number.isNaN(cd) && cd > 0) cadences.push(cd);
           }
         });
+        // Check for optional Steps in extensions
+        Array.from(act.getElementsByTagName('*')).forEach((el) => {
+          const ln = (el.localName || el.tagName || '').toLowerCase();
+          if (ln === 'steps' || ln === 'totalsteps') {
+            const s = parseInt(el.textContent, 10);
+            if (!Number.isNaN(s) && s > totalSteps) totalSteps = s;
+          }
+        });
         let elevGain = 0;
         for (let i = 1; i < alts.length; i++) {
           const diff = alts[i] - alts[i - 1];
           if (diff > 0.5 && diff < 30) elevGain += diff;
         }
+        const totalDistM = Math.max(lapDistM, maxTpDistM);
         const durMin = Math.max(1, Math.round(totalSec / 60));
         const distKm = totalDistM > 50 ? Math.round((totalDistM / 1000) * 100) / 100 : null;
         const avgHr = hrs.length ? Math.round(hrs.reduce((s, n) => s + n, 0) / hrs.length) : null;
         const maxHr = hrs.length ? Math.round(Math.max(...hrs)) : null;
         const minHr = hrs.length ? Math.round(Math.min(...hrs)) : null;
-        const hrSamples = hrs.length ? downsampleArray(hrs, 40) : null;
+        const hrSamples = hrs.length ? downsampleArray(hrs, 64) : null;
         const avgCadence = cadences.length ? Math.round(cadences.reduce((s, n) => s + n, 0) / cadences.length) : null;
+        const zones = computeHrZones(hrs.length ? hrs : hrSamples, avgHr, maxHr, durMin);
+        const zoneMinutes = zones ? Math.round((zones[1].min || 0) + (zones[2].min || 0) + 2 * ((zones[3].min || 0) + (zones[4].min || 0))) : null;
+        const cardioLoad = avgHr && durMin ? Math.round((durMin * (avgHr / 100)) * 1.15) : null;
         return {
           externalId: `tcx_${startedAt}_${idx}`,
-          title: sport,
-          sportType: sport,
+          title: titleObj,
+          sportType: titleObj.sk,
           startedAt,
           durationMin: durMin,
           calories: Math.round(totalCal || durMin * 6.5),
           avgHr, maxHr, minHr,
           hrSamples,
-          hrZones: computeHrZones(hrs.length ? hrs : hrSamples, avgHr, maxHr, durMin),
+          hrZones: zones,
           distanceKm: distKm,
           elevationGain: elevGain > 1 ? Math.round(elevGain) : null,
           avgCadence,
+          steps: totalSteps > 0 ? totalSteps : (avgCadence ? Math.round(avgCadence * durMin) : null),
+          zoneMinutes,
+          cardioLoad,
           avgPace: distKm && distKm > 0.2 ? Math.round((durMin / distKm) * 100) / 100 : null,
-          watchSource: 'Garmin/TCX'
+          watchSource: deviceName
         };
       });
     }
