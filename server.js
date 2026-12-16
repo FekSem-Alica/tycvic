@@ -35,8 +35,53 @@ const MIME_TYPES = {
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
 
-// In-memory session store for optional Google Drive & Strava OAuth
+// Persistent session store on disk so restarts never log users out
+const SESSIONS_FILE = path.join(__dirname, '.sessions.json');
 const sessions = new Map();
+try {
+  if (fs.existsSync(SESSIONS_FILE)) {
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    Object.entries(raw || {}).forEach(([k, v]) => sessions.set(k, v));
+  }
+} catch {}
+
+function saveSessions() {
+  try {
+    const obj = {};
+    for (const [k, v] of sessions.entries()) obj[k] = v;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(obj), 'utf8');
+  } catch {}
+}
+
+async function ensureValidGoogleToken(session) {
+  if (!session.google?.access_token) return null;
+  const now = Date.now();
+  if (session.google.expires_at && now < session.google.expires_at - 60000) {
+    return session.google.access_token;
+  }
+  if (!session.google.refresh_token || !isGoogleConfigured()) {
+    return session.google.access_token;
+  }
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.GOOGLE_CLIENT_ID,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET,
+        refresh_token: session.google.refresh_token,
+        grant_type: 'refresh_token'
+      })
+    });
+    const data = await res.json();
+    if (res.ok && data.access_token) {
+      session.google.access_token = data.access_token;
+      session.google.expires_at = Date.now() + ((data.expires_in || 3600) * 1000);
+      saveSessions();
+    }
+  } catch {}
+  return session.google.access_token;
+}
 
 function parseCookies(req) {
   const list = {};
@@ -67,7 +112,8 @@ function getOrCreateSession(req, res) {
     sid = crypto.randomBytes(24).toString('hex');
     sessions.set(sid, { google: null, strava: null });
     const isHttps = getBaseUrl(req).startsWith('https://');
-    res.setHeader('Set-Cookie', `tycvic_sid=${sid}; HttpOnly; SameSite=Lax; Path=/${isHttps ? '; Secure' : ''}`);
+    res.setHeader('Set-Cookie', `tycvic_sid=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${isHttps ? '; Secure' : ''}`);
+    saveSessions();
   }
   return { sid, session: sessions.get(sid) };
 }
@@ -197,9 +243,11 @@ async function handleApi(req, res, urlObj) {
       }
       session.google = {
         access_token: tokens.access_token,
-        refresh_token: tokens.refresh_token,
+        refresh_token: tokens.refresh_token || session.google?.refresh_token || null,
+        expires_at: Date.now() + ((tokens.expires_in || 3600) * 1000),
         user: { name: user.name, email: user.email, picture: user.picture }
       };
+      saveSessions();
       res.writeHead(302, { Location: '/?notice=google_connected' });
       return res.end();
     } catch (err) {
@@ -211,12 +259,13 @@ async function handleApi(req, res, urlObj) {
 
   // Google Drive Read/Write Sync (TyCvic/workouts.json)
   if (pathname === '/api/drive/sync' && req.method === 'GET') {
-    if (!session.google?.access_token) return sendJson(res, 401, { error: 'Not authenticated' });
+    const token = await ensureValidGoogleToken(session);
+    if (!token) return sendJson(res, 401, { error: 'Not authenticated' });
     try {
-      const folderId = await ensureDriveFolder(session.google.access_token);
+      const folderId = await ensureDriveFolder(token);
       const q = encodeURIComponent(`name='workouts.json' and '${folderId}' in parents and trashed=false`);
       const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,modifiedTime)`, {
-        headers: { Authorization: `Bearer ${session.google.access_token}` }
+        headers: { Authorization: `Bearer ${token}` }
       });
       const listData = await listRes.json();
       if (!listData.files || !listData.files.length) {
@@ -224,7 +273,7 @@ async function handleApi(req, res, urlObj) {
       }
       const fileId = listData.files[0].id;
       const dlRes = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
-        headers: { Authorization: `Bearer ${session.google.access_token}` }
+        headers: { Authorization: `Bearer ${token}` }
       });
       const jsonData = await dlRes.json();
       return sendJson(res, 200, { found: true, modifiedTime: listData.files[0].modifiedTime, data: jsonData });
@@ -234,13 +283,14 @@ async function handleApi(req, res, urlObj) {
   }
 
   if (pathname === '/api/drive/sync' && req.method === 'POST') {
-    if (!session.google?.access_token) return sendJson(res, 401, { error: 'Not authenticated' });
+    const token = await ensureValidGoogleToken(session);
+    if (!token) return sendJson(res, 401, { error: 'Not authenticated' });
     try {
       const bodyStr = await readBody(req);
-      const folderId = await ensureDriveFolder(session.google.access_token);
+      const folderId = await ensureDriveFolder(token);
       const q = encodeURIComponent(`name='workouts.json' and '${folderId}' in parents and trashed=false`);
       const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`, {
-        headers: { Authorization: `Bearer ${session.google.access_token}` }
+        headers: { Authorization: `Bearer ${token}` }
       });
       const listData = await listRes.json();
       if (listData.files && listData.files.length) {
@@ -248,7 +298,7 @@ async function handleApi(req, res, urlObj) {
         await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
           method: 'PATCH',
           headers: {
-            Authorization: `Bearer ${session.google.access_token}`,
+            Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json'
           },
           body: bodyStr
@@ -262,7 +312,7 @@ async function handleApi(req, res, urlObj) {
         await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${session.google.access_token}`,
+            Authorization: `Bearer ${token}`,
             'Content-Type': `multipart/related; boundary=${boundary}`
           },
           body: multipart
@@ -313,6 +363,7 @@ async function handleApi(req, res, urlObj) {
         refresh_token: data.refresh_token,
         athlete: data.athlete ? `${data.athlete.firstname || ''} ${data.athlete.lastname || ''}`.trim() : 'Strava'
       };
+      saveSessions();
       res.writeHead(302, { Location: '/?notice=strava_connected' });
       return res.end();
     } catch (err) {
@@ -394,6 +445,7 @@ async function handleApi(req, res, urlObj) {
   if (pathname === '/auth/logout' && req.method === 'POST') {
     session.google = null;
     session.strava = null;
+    saveSessions();
     return sendJson(res, 200, { ok: true });
   }
 

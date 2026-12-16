@@ -49,6 +49,7 @@ window.TYCVIC_STORE = (() => {
       favorites: [],
       hidden: [],
       customPlans: [],
+      weeklySchedule: { mon: null, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null },
       workouts: [],
       bodyMeasurements: []
     };
@@ -307,6 +308,7 @@ window.TYCVIC_STORE = (() => {
       favorites: Array.isArray(raw.favorites) ? raw.favorites : base.favorites,
       hidden: Array.isArray(raw.hidden) ? raw.hidden : [],
       customPlans: Array.isArray(raw.customPlans) ? raw.customPlans : [],
+      weeklySchedule: { ...base.weeklySchedule, ...(raw.weeklySchedule || {}) },
       workouts: Array.isArray(raw.workouts) ? raw.workouts : [],
       bodyMeasurements: Array.isArray(raw.bodyMeasurements) ? raw.bodyMeasurements : []
     };

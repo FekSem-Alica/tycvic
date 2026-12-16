@@ -263,7 +263,7 @@
               </div>
             `).join('')}
           </div>
-          ${(p.autonomy === 'custom' || (p.startingWeights && Object.values(p.startingWeights).some(Boolean))) ? (() => {
+          ${p.autonomy === 'custom' ? (() => {
             const sw = p.startingWeights || {};
             return `
               <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
@@ -537,69 +537,88 @@
         </div>
       </div>
 
-      ${state.profile.autonomy === 'custom' ? `
-        <section class="card card-hero">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-            <div>
-              <div class="card-kicker" style="margin:0;">✦ ${lang() === 'en' ? 'CUSTOM MODE · YOUR ROUTINES' : 'VLASTNÝ REŽIM · TVOJE ZOSTAVY'}</div>
-              <h2 style="font-size:21px; margin-top:4px;">${lang() === 'en' ? 'Pick or build today’s workout' : 'Vyber alebo poskladaj dnešný tréning'}</h2>
+      ${state.profile.autonomy === 'custom' ? (() => {
+        const dayKeys = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+        const todayKey = dayKeys[todayIdx];
+        const scheduledId = (state.weeklySchedule || {})[todayKey];
+        const scheduledPlan = scheduledId ? (state.customPlans || []).find((cp) => cp.id === scheduledId) : null;
+        const plans = state.customPlans || [];
+        return `
+          <section class="card card-hero">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+              <div>
+                <div class="card-kicker" style="margin:0;">✦ ${lang() === 'en' ? 'CUSTOM MODE' : 'VLASTNÝ REŽIM'}</div>
+                <h2 style="font-size:21px; margin-top:4px;">${scheduledPlan ? esc(scheduledPlan.name) : (plans.length ? (lang() === 'en' ? 'Choose today’s routine' : 'Vyber dnešný plán') : (lang() === 'en' ? 'Create your first custom plan' : 'Vytvor si svoj prvý plán'))}</h2>
+              </div>
+              <div class="btn-row">
+                <button class="btn btn-secondary btn-sm" data-tab="plans">📅 ${lang() === 'en' ? 'Schedule' : 'Rozvrh'}</button>
+                <button class="btn btn-primary btn-sm" data-action="open-custom-plan">${esc(t('plansCreateBtn'))}</button>
+              </div>
             </div>
-            <button class="btn btn-primary btn-sm" data-action="open-new-plan">+ ${esc(t('newCustomPlan'))}</button>
-          </div>
-          ${(state.customPlans || []).length === 0 ? `
-            <div class="soft small" style="margin-bottom:4px;">${lang() === 'en' ? 'You have no custom routines yet — create your first one above, or start the inspiration workout below.' : 'Zatiaľ nemáš vlastnú zostavu — vytvor si ju tlačidlom vyššie alebo použi inšpiráciu nižšie.'}</div>
-          ` : `
-            <div class="grid-2" style="gap:10px;">
-              ${(state.customPlans || []).slice(0, 4).map((cp) => `
-                <div class="ex-list-item" style="background:var(--bg-soft); padding:12px 14px; margin:0;">
-                  <div class="ex-list-head" style="align-items:center;">
-                    <div>
-                      <div class="ex-name">${esc(cp.name)}</div>
-                      <div class="ex-meta">${(cp.exerciseIds || []).length} ${esc(t('exercisesCount'))}</div>
-                    </div>
-                    <button class="btn btn-primary btn-sm" data-action="start-custom-plan" data-id="${esc(cp.id)}">${esc(t('startWorkout'))}</button>
+            ${plans.length === 0 ? `
+              <p class="muted small" style="margin:0 0 14px;">${lang() === 'en' ? 'In Custom Mode you build and schedule your own workouts. Tap below to create your first routine.' : 'Vo Vlastnom režime si skladáš a plánuješ tréningy sama. Klikni nižšie a vyskladaj si prvú zostavu.'}</p>
+              <button class="btn btn-primary" data-action="open-custom-plan">${esc(t('plansCreateBtn'))}</button>
+            ` : `
+              ${scheduledPlan ? `
+                <div style="margin-bottom:14px;">
+                  <span class="badge badge-accent" style="margin-bottom:10px;">📅 ${lang() === 'en' ? 'Scheduled for today' : 'Naplánované na dnes'} (${esc(weekdays[todayIdx])}) · ${(scheduledPlan.exerciseIds || []).length} ${esc(t('exercisesCount'))}</span>
+                  <div class="btn-row">
+                    <button class="btn btn-primary" data-action="launch-custom-plan" data-id="${esc(scheduledPlan.id)}">${esc(t('btnStartWorkout'))}</button>
                   </div>
                 </div>
+              ` : ''}
+              <div class="grid-2" style="gap:10px;">
+                ${plans.map((cp) => `
+                  <div class="ex-list-item" style="background:var(--bg-soft); padding:12px 14px; margin:0;">
+                    <div class="ex-list-head" style="align-items:center;">
+                      <div>
+                        <div class="ex-name">${esc(cp.name)}</div>
+                        <div class="ex-meta">${(cp.exerciseIds || []).length} ${esc(t('exercisesCount'))}</div>
+                      </div>
+                      <button class="btn btn-primary btn-sm" data-action="launch-custom-plan" data-id="${esc(cp.id)}">${esc(t('btnStartWorkout'))}</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </section>
+        `;
+      })() : `
+        <section class="card card-hero">
+          <div class="title-with-info" style="margin-bottom:6px;">
+            <div class="card-kicker" style="margin:0;">✦ ${esc(t('todayProposed'))}</div>
+            ${infoBtn('todayInfo')}
+          </div>
+          ${state.profile.autonomy === 'hybrid' ? `
+            <div class="chips-wrap" style="margin:8px 0 12px;">
+              ${[
+                ['', lang() === 'en' ? 'Auto' : 'Auto'],
+                ['full_burn', lang() === 'en' ? 'Full Body' : 'Celé telo'],
+                ['lower_burn', lang() === 'en' ? 'Glutes & Legs' : 'Zadok & nohy'],
+                ['upper_core', lang() === 'en' ? 'Upper & Core' : 'Vrch & stred'],
+                ...(env === 'home' ? [['pilates_strength', 'Pilates']] : []),
+                ['cardio_burn', lang() === 'en' ? 'Burn' : 'Spaľovanie']
+              ].map(([fk, flbl]) => `
+                <button type="button" class="chip ${(hybridFocus || '') === fk ? 'selected' : ''}" data-action="set-hybrid-focus" data-focus="${fk}">${esc(flbl)}</button>
               `).join('')}
             </div>
-          `}
-        </section>
-      ` : ''}
+          ` : ''}
+          <h2 style="font-size:22px; margin-bottom:12px;">${esc(loc(currentProposed.title))}</h2>
 
-      <section class="card ${state.profile.autonomy === 'custom' ? '' : 'card-hero'}">
-        <div class="title-with-info" style="margin-bottom:6px;">
-          <div class="card-kicker" style="margin:0;">✦ ${state.profile.autonomy === 'custom' ? (lang() === 'en' ? 'INSPIRATION FOR TODAY' : 'INŠPIRÁCIA NA DNES') : esc(t('todayProposed'))}</div>
-          ${infoBtn('todayInfo')}
-        </div>
-        ${state.profile.autonomy === 'hybrid' ? `
-          <div class="chips-wrap" style="margin:8px 0 12px;">
-            ${[
-              ['', lang() === 'en' ? 'Auto' : 'Auto'],
-              ['full_burn', lang() === 'en' ? 'Full Body' : 'Celé telo'],
-              ['lower_burn', lang() === 'en' ? 'Glutes & Legs' : 'Zadok & nohy'],
-              ['upper_core', lang() === 'en' ? 'Upper & Core' : 'Vrch & stred'],
-              ...(env === 'home' ? [['pilates_strength', 'Pilates']] : []),
-              ['cardio_burn', lang() === 'en' ? 'Burn' : 'Spaľovanie']
-            ].map(([fk, flbl]) => `
-              <button type="button" class="chip ${(hybridFocus || '') === fk ? 'selected' : ''}" data-action="set-hybrid-focus" data-focus="${fk}">${esc(flbl)}</button>
-            `).join('')}
+          <div class="chips-wrap" style="margin-bottom:16px;">
+            <span class="badge tabular">⏱ ~${currentProposed.estDurationMin} ${esc(t('profileDurationUnit'))}</span>
+            <span class="badge tabular">🔥 ~${currentProposed.estCalories} ${esc(t('estCalories'))}</span>
+            <span class="badge tabular">${currentProposed.items.length} ${esc(t('exercisesCount'))}</span>
           </div>
-        ` : ''}
-        <h2 style="font-size:22px; margin-bottom:12px;">${esc(loc(currentProposed.title))}</h2>
 
-        <div class="chips-wrap" style="margin-bottom:16px;">
-          <span class="badge tabular">⏱ ~${currentProposed.estDurationMin} ${esc(t('profileDurationUnit'))}</span>
-          <span class="badge tabular">🔥 ~${currentProposed.estCalories} ${esc(t('estCalories'))}</span>
-          <span class="badge tabular">${currentProposed.items.length} ${esc(t('exercisesCount'))}</span>
-        </div>
-
-        <div class="btn-row">
-          <button class="btn btn-primary" data-action="start-proposed">${esc(t('btnStartWorkout'))}</button>
-          <button class="btn btn-secondary" data-action="preview-proposed">${esc(t('btnPreview'))}</button>
-          <button class="btn btn-ghost btn-sm" data-action="regen-proposed">↻ ${esc(t('btnRegenerate'))}</button>
-          <button class="btn btn-ghost btn-sm" data-action="open-log-other">${esc(t('btnLogOther'))}</button>
-        </div>
-      </section>
+          <div class="btn-row">
+            <button class="btn btn-primary" data-action="start-proposed">${esc(t('btnStartWorkout'))}</button>
+            <button class="btn btn-secondary" data-action="preview-proposed">${esc(t('btnPreview'))}</button>
+            <button class="btn btn-ghost btn-sm" data-action="regen-proposed">↻ ${esc(t('btnRegenerate'))}</button>
+            <button class="btn btn-ghost btn-sm" data-action="open-log-other">${esc(t('btnLogOther'))}</button>
+          </div>
+        </section>
+      `}
 
       <div class="grid-2">
         <section class="card" style="margin-bottom:14px;">
@@ -679,6 +698,28 @@
         </div>
         <button class="btn btn-primary btn-sm" data-action="open-custom-plan">${esc(t('plansCreateBtn'))}</button>
       </div>
+
+      ${(state.customPlans || []).length > 0 ? (() => {
+        const dayKeys = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+        const dayNames = I18N[lang()].weekdaysShort;
+        const sched = state.weeklySchedule || {};
+        return `
+          <section class="card" style="margin-bottom:14px;">
+            <h3 style="font-size:16.5px; margin-bottom:10px;">📅 ${lang() === 'en' ? 'Weekly Schedule (assign a plan to each day)' : 'Týždenný rozvrh (priraď plán k dňom)'}</h3>
+            <div class="grid-2" style="gap:8px;">
+              ${dayKeys.map((dk, idx) => `
+                <div style="display:flex; align-items:center; gap:8px; background:var(--bg-soft); padding:8px 10px; border-radius:11px; border:1px solid var(--border);">
+                  <strong style="min-width:28px; font-size:13px;">${esc(dayNames[idx])}</strong>
+                  <select class="input" data-schedule-day="${dk}" style="padding:6px 8px; font-size:13px;">
+                    <option value="">${lang() === 'en' ? 'Rest / Free' : 'Voľno / Regenerácia'}</option>
+                    ${(state.customPlans || []).map((cp) => `<option value="${esc(cp.id)}" ${sched[dk] === cp.id ? 'selected' : ''}>${esc(cp.name)}</option>`).join('')}
+                  </select>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      })() : ''}
 
       <h3 style="font-size:15px; margin:12px 0 10px;" class="muted">${esc(t('plansReadyTitle'))}</h3>
       <div class="grid-2">
@@ -1346,6 +1387,8 @@
 
       ${renderTrendChartSvg(inPeriod)}
 
+      ${state.profile.trackBody ? renderBodyStatsCard() : ''}
+
       <section class="card">
         <div class="title-with-info" style="margin-bottom:10px;">
           <h3 style="font-size:17px;">${esc(t('strengthProgressTitle'))}</h3>
@@ -1554,51 +1597,132 @@
   }
 
   // ===================== TAB 5: DEDICATED PROFILE & SETTINGS TAB (NO LONGER HIDDEN!) =====================
-  function renderBodyTrackingSection() {
+  function renderBodyStatsCard() {
     const p = state.profile;
-    const enabled = Boolean(p.trackBody);
     const list = (state.bodyMeasurements || []).slice().sort((a, b) => new Date(b.date) - new Date(a.date));
     const latest = list[0] || null;
     const oldest = list.length > 1 ? list[list.length - 1] : null;
     const hM = p.heightCm ? Number(p.heightCm) / 100 : null;
     const bmi = (latest && latest.weightKg && hM && hM > 0.5) ? Math.round((latest.weightKg / (hM * hM)) * 10) / 10 : null;
-
-    let weightChart = '';
-    const wPts = list.filter((m) => m.weightKg).slice(0, 12).reverse();
-    if (wPts.length >= 2) {
-      const W = 380; const H = 80; const pad = 12;
-      const vals = wPts.map((m) => Number(m.weightKg));
-      const minV = Math.min(...vals) - 1; const maxV = Math.max(...vals) + 1;
-      const span = Math.max(2, maxV - minV);
-      const pts = wPts.map((m, i) => {
-        const x = pad + (i / (wPts.length - 1)) * (W - pad * 2);
-        const y = H - pad - ((Number(m.weightKg) - minV) / span) * (H - pad * 2);
-        return [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
-      });
-      const d = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt[0]},${pt[1]}`).join(' ');
-      weightChart = `
-        <div class="trend-chart-wrap" style="margin:10px 0;">
-          <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:76px; display:block;">
-            <path d="${d}" fill="none" stroke="var(--accent-strong)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
-            ${pts.map((pt, i) => `<circle cx="${pt[0]}" cy="${pt[1]}" r="3.4" fill="var(--accent-strong)"><title>${wPts[i].date}: ${wPts[i].weightKg} kg</title></circle>`).join('')}
-          </svg>
-        </div>
-      `;
-    }
-
     const fmtDiff = (cur, prev, unit) => {
       if (cur == null || prev == null) return '';
       const d = Math.round((cur - prev) * 10) / 10;
       if (d === 0) return '';
       return ` <span class="soft" style="font-size:11px;">(${d > 0 ? '+' : ''}${d}${unit})</span>`;
     };
+    let weightChart = '';
+    const wPts = list.filter((m) => m.weightKg).slice(0, 14).reverse();
+    if (wPts.length >= 2) {
+      const W = 640; const H = 136; const padL = 42; const padR = 14; const padT = 14; const padB = 24;
+      const plotW = W - padL - padR; const plotH = H - padT - padB;
+      const vals = wPts.map((m) => Number(m.weightKg));
+      const minV = Math.floor(Math.min(...vals) - 1); const maxV = Math.ceil(Math.max(...vals) + 1);
+      const span = Math.max(2, maxV - minV);
+      const yTicks = [minV, Math.round((minV + maxV) / 2), maxV];
+      const pts = wPts.map((m, i) => ({
+        x: Math.round((padL + (i / (wPts.length - 1)) * plotW) * 10) / 10,
+        y: Math.round((padT + plotH - ((Number(m.weightKg) - minV) / span) * plotH) * 10) / 10,
+        m
+      }));
+      const d = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt.x},${pt.y}`).join(' ');
+      const area = `${d} L${pts[pts.length - 1].x},${padT + plotH} L${pts[0].x},${padT + plotH} Z`;
+      weightChart = `
+        <div class="trend-chart-wrap" style="margin:12px 0;">
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; max-height:165px; display:block;">
+            <defs>
+              <linearGradient id="bwGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.32" />
+                <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+            ${yTicks.map((tv) => {
+              const ty = Math.round((padT + plotH - ((tv - minV) / span) * plotH) * 10) / 10;
+              return `<line x1="${padL}" y1="${ty}" x2="${W - padR}" y2="${ty}" stroke="var(--border)" stroke-width="1" />
+                      <text x="${padL - 6}" y="${ty + 3.5}" text-anchor="end" fill="var(--text-soft)" font-size="11">${tv}kg</text>`;
+            }).join('')}
+            <path d="${area}" fill="url(#bwGrad)" />
+            <path d="${d}" fill="none" stroke="var(--accent-strong)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+            ${pts.map((pt) => `<circle cx="${pt.x}" cy="${pt.y}" r="4" fill="var(--accent-strong)"><title>${pt.m.date}: ${pt.m.weightKg} kg</title></circle>`).join('')}
+            <text x="${padL}" y="${H - 5}" fill="var(--text-soft)" font-size="11">${esc(wPts[0].date)}</text>
+            <text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="var(--text-soft)" font-size="11">${esc(wPts[wPts.length - 1].date)}</text>
+          </svg>
+        </div>
+      `;
+    }
+    return `
+      <section class="card">
+        <div class="cal-header">
+          <h3 style="font-size:17px;">📏 ${lang() === 'en' ? 'Body & Measurements Progress' : 'Vývoj tela a meraní'}</h3>
+          <button type="button" class="btn btn-primary btn-sm" data-action="open-body-measure">+ ${lang() === 'en' ? 'Add measurement' : 'Pridať meranie'}</button>
+        </div>
+        ${latest ? `
+          <div class="history-metrics" style="margin-top:8px;">
+            <div>
+              <div class="history-metric-val">${latest.weightKg != null ? `${latest.weightKg} kg` : '—'}${fmtDiff(latest.weightKg, oldest?.weightKg, '')}</div>
+              <div class="history-metric-lbl">${lang() === 'en' ? 'Weight' : 'Hmotnosť'}${bmi ? ` · BMI ${bmi}` : ''}</div>
+            </div>
+            <div>
+              <div class="history-metric-val">${latest.bodyFatPct != null ? `${latest.bodyFatPct}%` : '—'}${fmtDiff(latest.bodyFatPct, oldest?.bodyFatPct, '%')}</div>
+              <div class="history-metric-lbl">${lang() === 'en' ? 'Body fat' : 'Telesný tuk'}</div>
+            </div>
+            <div>
+              <div class="history-metric-val">${latest.muscleKg != null ? `${latest.muscleKg} kg` : '—'}${fmtDiff(latest.muscleKg, oldest?.muscleKg, '')}</div>
+              <div class="history-metric-lbl">${lang() === 'en' ? 'Muscle mass' : 'Svalová hmota'}</div>
+            </div>
+            <div>
+              <div class="history-metric-val">${latest.waistCm != null ? `${latest.waistCm} cm` : '—'}${fmtDiff(latest.waistCm, oldest?.waistCm, '')}</div>
+              <div class="history-metric-lbl">${lang() === 'en' ? 'Waist' : 'Pás'}</div>
+            </div>
+          </div>
+          ${weightChart}
+          <div style="margin-top:10px;">
+            ${list.slice(0, 8).map((m) => {
+              const parts = [
+                m.weightKg != null ? `${m.weightKg} kg` : '',
+                m.bodyFatPct != null ? `${lang() === 'en' ? 'fat' : 'tuk'} ${m.bodyFatPct}%` : '',
+                m.muscleKg != null ? `${lang() === 'en' ? 'muscle' : 'svaly'} ${m.muscleKg} kg` : '',
+                m.visceralFat != null ? `visc. ${m.visceralFat}` : '',
+                m.waterPct != null ? `${lang() === 'en' ? 'water' : 'voda'} ${m.waterPct}%` : '',
+                m.bmrKcal != null ? `BMR ${m.bmrKcal}` : '',
+                m.chestCm != null ? `${lang() === 'en' ? 'chest' : 'hrudník'} ${m.chestCm} cm` : '',
+                m.waistCm != null ? `${lang() === 'en' ? 'waist' : 'pás'} ${m.waistCm} cm` : '',
+                m.hipsCm != null ? `${lang() === 'en' ? 'hips' : 'boky'} ${m.hipsCm} cm` : '',
+                m.thighCm != null ? `${lang() === 'en' ? 'thigh' : 'stehno'} ${m.thighCm} cm` : '',
+                m.armCm != null ? `${lang() === 'en' ? 'arm' : 'rameno'} ${m.armCm} cm` : '',
+                m.calfCm != null ? `${lang() === 'en' ? 'calf' : 'lýtko'} ${m.calfCm} cm` : ''
+              ].filter(Boolean);
+              return `
+                <div class="ex-list-item" style="background:var(--bg-soft); padding:9px 12px;">
+                  <div class="ex-list-head">
+                    <div>
+                      <div class="ex-name small tabular">${esc(m.date)}</div>
+                      <div class="ex-meta tabular">${esc(parts.join(' · '))}</div>
+                    </div>
+                    <button type="button" class="icon-circle" style="width:28px;height:28px;font-size:12px;" data-action="delete-body-measure" data-id="${esc(m.id)}" title="${lang() === 'en' ? 'Delete' : 'Zmazať'}">✕</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : `<div class="soft small">${lang() === 'en' ? 'No measurements yet. Tap "+ Add measurement" above to log your first entry.' : 'Zatiaľ žiadne merania. Klikni na „+ Pridať meranie“ vyššie a ulož si prvý základ.'}</div>`}
+      </section>
+    `;
+  }
+
+  function renderBodyTrackingSection() {
+    const p = state.profile;
+    const enabled = Boolean(p.trackBody);
+    const list = (state.bodyMeasurements || []).slice().sort((a, b) => new Date(b.date) - new Date(a.date));
+    const latest = list[0] || null;
+    const hM = p.heightCm ? Number(p.heightCm) / 100 : null;
+    const bmi = (latest && latest.weightKg && hM && hM > 0.5) ? Math.round((latest.weightKg / (hM * hM)) * 10) / 10 : null;
 
     return `
       <section class="profile-section" style="margin-top:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
           <div>
             <h3 style="margin-bottom:2px;">📏 ${lang() === 'en' ? 'Body measurements & composition' : 'Sledovanie tela a meraní'}</h3>
-            <div class="soft small">${lang() === 'en' ? 'Optional: height, weight, InBody / smart scale & tape measurements.' : 'Voliteľné: výška, hmotnosť, zloženie tela (InBody / váha) a obvody.'}</div>
+            <div class="soft small">${lang() === 'en' ? 'When enabled, body stats & charts also appear in Progress.' : 'Po zapnutí sa grafy a prehľad meraní zobrazia aj v záložke Pokrok.'}</div>
           </div>
           <label class="switch">
             <input type="checkbox" id="pf-track-body" ${enabled ? 'checked' : ''} />
@@ -1607,62 +1731,13 @@
         </div>
 
         ${enabled ? `
-          <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
-              <div class="small muted">${p.heightCm ? `${lang() === 'en' ? 'Height' : 'Výška'}: <strong style="color:var(--text);">${p.heightCm} cm</strong>` : (lang() === 'en' ? 'Set height in basic profile above for BMI.' : 'Pre výpočet BMI doplň výšku v profile vyššie.')}</div>
-              <button type="button" class="btn btn-primary btn-sm" data-action="open-body-measure">+ ${lang() === 'en' ? 'Add measurement' : 'Pridať meranie'}</button>
+          <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div class="small muted tabular">
+              ${latest
+                ? `${lang() === 'en' ? 'Latest' : 'Posledné'} (${esc(latest.date)}): <strong style="color:var(--text);">${latest.weightKg != null ? `${latest.weightKg} kg` : '—'}</strong>${bmi ? ` · BMI ${bmi}` : ''}${latest.bodyFatPct != null ? ` · ${latest.bodyFatPct}% ${lang() === 'en' ? 'fat' : 'tuk'}` : ''}`
+                : (lang() === 'en' ? 'No measurements logged yet.' : 'Zatiaľ žiadne meranie.')}
             </div>
-
-            ${latest ? `
-              <div class="history-metrics" style="margin-top:0;">
-                <div>
-                  <div class="history-metric-val">${latest.weightKg != null ? `${latest.weightKg} kg` : '—'}${fmtDiff(latest.weightKg, oldest?.weightKg, '')}</div>
-                  <div class="history-metric-lbl">${lang() === 'en' ? 'Weight' : 'Hmotnosť'}${bmi ? ` · BMI ${bmi}` : ''}</div>
-                </div>
-                <div>
-                  <div class="history-metric-val">${latest.bodyFatPct != null ? `${latest.bodyFatPct}%` : '—'}${fmtDiff(latest.bodyFatPct, oldest?.bodyFatPct, '%')}</div>
-                  <div class="history-metric-lbl">${lang() === 'en' ? 'Body fat' : 'Telesný tuk'}</div>
-                </div>
-                <div>
-                  <div class="history-metric-val">${latest.muscleKg != null ? `${latest.muscleKg} kg` : '—'}${fmtDiff(latest.muscleKg, oldest?.muscleKg, '')}</div>
-                  <div class="history-metric-lbl">${lang() === 'en' ? 'Muscle mass' : 'Svalová hmota'}</div>
-                </div>
-                <div>
-                  <div class="history-metric-val">${latest.waistCm != null ? `${latest.waistCm} cm` : '—'}${fmtDiff(latest.waistCm, oldest?.waistCm, '')}</div>
-                  <div class="history-metric-lbl">${lang() === 'en' ? 'Waist' : 'Pás'}</div>
-                </div>
-              </div>
-              ${weightChart}
-              <div style="margin-top:10px;">
-                ${list.slice(0, 6).map((m) => {
-                  const parts = [
-                    m.weightKg != null ? `${m.weightKg} kg` : '',
-                    m.bodyFatPct != null ? `${lang() === 'en' ? 'fat' : 'tuk'} ${m.bodyFatPct}%` : '',
-                    m.muscleKg != null ? `${lang() === 'en' ? 'muscle' : 'svaly'} ${m.muscleKg} kg` : '',
-                    m.visceralFat != null ? `${lang() === 'en' ? 'visc.' : 'visc.'} ${m.visceralFat}` : '',
-                    m.waterPct != null ? `${lang() === 'en' ? 'water' : 'voda'} ${m.waterPct}%` : '',
-                    m.bmrKcal != null ? `BMR ${m.bmrKcal}` : '',
-                    m.chestCm != null ? `${lang() === 'en' ? 'chest' : 'hrudník'} ${m.chestCm} cm` : '',
-                    m.waistCm != null ? `${lang() === 'en' ? 'waist' : 'pás'} ${m.waistCm} cm` : '',
-                    m.hipsCm != null ? `${lang() === 'en' ? 'hips' : 'boky'} ${m.hipsCm} cm` : '',
-                    m.thighCm != null ? `${lang() === 'en' ? 'thigh' : 'stehno'} ${m.thighCm} cm` : '',
-                    m.armCm != null ? `${lang() === 'en' ? 'arm' : 'rameno'} ${m.armCm} cm` : '',
-                    m.calfCm != null ? `${lang() === 'en' ? 'calf' : 'lýtko'} ${m.calfCm} cm` : ''
-                  ].filter(Boolean);
-                  return `
-                    <div class="ex-list-item" style="background:var(--bg-soft); padding:9px 12px;">
-                      <div class="ex-list-head">
-                        <div>
-                          <div class="ex-name small tabular">${esc(m.date)}</div>
-                          <div class="ex-meta tabular">${esc(parts.join(' · '))}</div>
-                        </div>
-                        <button type="button" class="icon-circle" style="width:28px;height:28px;font-size:12px;" data-action="delete-body-measure" data-id="${esc(m.id)}" title="${lang() === 'en' ? 'Delete' : 'Zmazať'}">✕</button>
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            ` : `<div class="soft small">${lang() === 'en' ? 'No measurements yet. Tap "+ Add measurement" to log your first baseline.' : 'Zatiaľ žiadne merania. Klikni na „+ Pridať meranie“ a ulož si prvý základ.'}</div>`}
+            <button type="button" class="btn btn-primary btn-sm" data-action="open-body-measure">+ ${lang() === 'en' ? 'Add measurement' : 'Pridať meranie'}</button>
           </div>
         ` : ''}
       </section>
@@ -2503,8 +2578,8 @@
             </div>
           </div>
           <div class="btn-row" style="justify-content:flex-end; margin-top:12px;">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">${esc(t('closeBtn'))}</button>
-            <button type="submit" class="btn btn-primary btn-sm">${esc(t('saveBtn'))}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">${lang() === 'en' ? 'Close' : 'Zavrieť'}</button>
+            <button type="submit" class="btn btn-primary btn-sm">${lang() === 'en' ? 'Save' : 'Uložiť'}</button>
           </div>
         </form>
       `;
@@ -2539,8 +2614,8 @@
             <div class="field"><label>${lang() === 'en' ? 'Calf' : 'Lýtko'}</label><input class="input tabular" type="number" step="0.5" name="calfCm" /></div>
           </div>
           <div class="btn-row" style="justify-content:flex-end; margin-top:12px;">
-            <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">${esc(t('closeBtn'))}</button>
-            <button type="submit" class="btn btn-primary btn-sm">${esc(t('saveBtn'))}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="close-modal">${lang() === 'en' ? 'Close' : 'Zavrieť'}</button>
+            <button type="submit" class="btn btn-primary btn-sm">${lang() === 'en' ? 'Save' : 'Uložiť'}</button>
           </div>
         </form>
       `;
@@ -3466,6 +3541,13 @@
       render();
       return;
     }
+    if (tEl.dataset && tEl.dataset.scheduleDay) {
+      state.weeklySchedule = state.weeklySchedule || {};
+      state.weeklySchedule[tEl.dataset.scheduleDay] = tEl.value || null;
+      await persist();
+      showToast(t('toastSaved'));
+      return;
+    }
     if (tEl.dataset && tEl.dataset.swKey) {
       state.profile.startingWeights = state.profile.startingWeights || {};
       const v = parseFloat(tEl.value);
@@ -3654,15 +3736,46 @@
         const syncRes = await fetch('/api/drive/sync');
         if (syncRes.ok) {
           const syncJson = await syncRes.json();
-          if (syncJson.found && syncJson.data && (!state.updatedAt || syncJson.data.updatedAt > state.updatedAt)) {
-            state = STORE.mergeWithDefaults(syncJson.data);
+          if (syncJson.found && syncJson.data) {
+            const remote = STORE.mergeWithDefaults(syncJson.data);
+            const localIsNewer = state.updatedAt && remote.updatedAt && state.updatedAt > remote.updatedAt;
+            const mergedBase = localIsNewer ? state : remote;
+            // Union-merge workouts, bodyMeasurements & customPlans so imports from phone/PC are NEVER lost
+            const byKey = new Map();
+            [...(remote.workouts || []), ...(state.workouts || [])].forEach((w) => {
+              const k = w.externalId || w.id;
+              if (!byKey.has(k) || (w.hrSamples && !byKey.get(k).hrSamples)) byKey.set(k, w);
+            });
+            const mergedWorkouts = Array.from(byKey.values()).sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
+            const bmMap = new Map();
+            [...(remote.bodyMeasurements || []), ...(state.bodyMeasurements || [])].forEach((m) => bmMap.set(m.id, m));
+            const cpMap = new Map();
+            [...(remote.customPlans || []), ...(state.customPlans || [])].forEach((cp) => cpMap.set(cp.id, cp));
+            state = STORE.mergeWithDefaults({
+              ...mergedBase,
+              workouts: mergedWorkouts,
+              bodyMeasurements: Array.from(bmMap.values()),
+              customPlans: Array.from(cpMap.values())
+            });
             await STORE.save(state);
+            // Push merged state back to Drive if local had newer or extra items
+            if (mergedWorkouts.length > (remote.workouts || []).length || bmMap.size > (remote.bodyMeasurements || []).length) {
+              fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
+            }
+          } else if (state.workouts.length || state.profile.onboarded) {
+            fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
           }
         }
       } catch {}
       if (!state.profile.name && serverConfig.googleUser?.name) {
         state.profile.name = serverConfig.googleUser.name.split(' ')[0];
       }
+      // Periodic automatic background sync to Google Drive every 3 minutes
+      setInterval(() => {
+        if (serverConfig.googleConnected && !STORE.getIsDemo() && state) {
+          fetch('/api/drive/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
+        }
+      }, 180000);
     }
 
     if (state.profile.onboarded) {
