@@ -3843,6 +3843,10 @@
       if (!state.profile.name && serverConfig.googleUser?.name) {
         state.profile.name = serverConfig.googleUser.name.split(' ')[0];
       }
+      if (!state.profile.usesGoogle) {
+        state.profile.usesGoogle = true;
+        await STORE.save(state);
+      }
       // Periodic automatic background sync to Google Drive every 3 minutes
       setInterval(() => {
         if (serverConfig.googleConnected && !STORE.getIsDemo() && state) {
@@ -3851,7 +3855,16 @@
       }, 180000);
     }
 
-    if (state.profile.onboarded) {
+    const needsGoogleRelogin = Boolean(
+      serverConfig.googleConfigured &&
+      !serverConfig.googleConnected &&
+      !STORE.getIsDemo() &&
+      state.profile.usesGoogle
+    );
+
+    if (needsGoogleRelogin) {
+      screen = 'welcome';
+    } else if (state.profile.onboarded) {
       screen = 'app';
     } else if (serverConfig.googleConnected) {
       screen = 'profile';
@@ -3864,7 +3877,9 @@
     }
     render();
 
-    if (notice === 'google_connected' && serverConfig.googleConnected) {
+    if (needsGoogleRelogin) {
+      showToast(lang() === 'en' ? 'Please sign in with Google again to sync your data.' : 'Prihlásenie cez Google vypršalo — prihlás sa prosím znova.');
+    } else if (notice === 'google_connected' && serverConfig.googleConnected) {
       const email = serverConfig.googleUser?.email || '';
       showToast(state.lang === 'en' ? `Signed in with Google${email ? ' (' + email + ')' : ''}` : `Prihlásené cez Google${email ? ' (' + email + ')' : ''}`);
     } else if (notice === 'google_auth_failed' || (notice === 'google_connected' && !serverConfig.googleConnected)) {
