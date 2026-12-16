@@ -146,6 +146,36 @@ function isGoogleConfigured() {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 }
 
+async function ensureValidGoogleHealthToken(session) {
+  if (!session.googleHealth?.access_token) return null;
+  const now = Date.now();
+  if (session.googleHealth.expires_at && now < session.googleHealth.expires_at - 60000) {
+    return session.googleHealth.access_token;
+  }
+  if (!session.googleHealth.refresh_token || !isGoogleConfigured()) {
+    return session.googleHealth.access_token;
+  }
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.GOOGLE_CLIENT_ID,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET,
+        refresh_token: session.googleHealth.refresh_token,
+        grant_type: 'refresh_token'
+      })
+    });
+    const data = await res.json();
+    if (res.ok && data.access_token) {
+      session.googleHealth.access_token = data.access_token;
+      session.googleHealth.expires_at = Date.now() + ((data.expires_in || 3600) * 1000);
+      saveSessions();
+    }
+  } catch {}
+  return session.googleHealth.access_token;
+}
+
 function isStravaConfigured() {
   return Boolean(process.env.STRAVA_CLIENT_ID && process.env.STRAVA_CLIENT_SECRET);
 }
@@ -218,7 +248,7 @@ async function handleApi(req, res, urlObj) {
       stravaConfigured: isStravaConfigured(),
       fitbitConfigured: isFitbitConfigured(),
       googleConnected: Boolean(session.google?.access_token),
-      googleHealthConnected: Boolean(session.google?.access_token && session.google?.healthGranted),
+      googleHealthConnected: Boolean(session.googleHealth?.access_token),
       googleUser: session.google?.user || null,
       stravaConnected: Boolean(session.strava?.access_token),
       stravaAthlete: session.strava?.athlete || null,
@@ -226,7 +256,7 @@ async function handleApi(req, res, urlObj) {
     });
   }
 
-  // Google Health OAuth Start (reuses same Google OAuth client + callback URI, adds Google Health API v4 scopes)
+  // Google Health OAuth Start (dedicated token with ONLY Google Health scopes — health.googleapis.com rejects mixed drive/profile scopes!)
   if (pathname === '/auth/google-health' && req.method === 'GET') {
     if (!isGoogleConfigured()) {
       res.writeHead(302, { Location: '/?notice=google_not_configured' });
@@ -238,13 +268,10 @@ async function handleApi(req, res, urlObj) {
     authUrl.searchParams.set('redirect_uri', redirectUri);
     authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('scope', [
-      'openid email profile',
-      'https://www.googleapis.com/auth/drive.file',
       'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly',
       'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly'
     ].join(' '));
     authUrl.searchParams.set('access_type', 'offline');
-    authUrl.searchParams.set('include_granted_scopes', 'true');
     authUrl.searchParams.set('prompt', 'consent');
     authUrl.searchParams.set('state', 'health');
     res.writeHead(302, { Location: authUrl.toString() });
@@ -295,6 +322,17 @@ async function handleApi(req, res, urlObj) {
         res.writeHead(302, { Location: '/?notice=google_auth_failed' });
         return res.end();
       }
+      const isHealthFlow = urlObj.searchParams.get('state') === 'health';
+      if (isHealthFlow) {
+        session.googleHealth = {
+          access_token: tokens.access_token,
+          refresh_token: tokens.refresh_token || session.googleHealth?.refresh_token || null,
+          expires_at: Date.now() + ((tokens.expires_in || 3600) * 1000)
+        };
+        saveSessions();
+        res.writeHead(302, { Location: '/?notice=google_health_connected' });
+        return res.end();
+      }
       const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
         headers: { Authorization: `Bearer ${tokens.access_token}` }
       });
@@ -304,17 +342,14 @@ async function handleApi(req, res, urlObj) {
         res.writeHead(302, { Location: '/?notice=google_auth_failed' });
         return res.end();
       }
-      const grantedScope = String(tokens.scope || '');
-      const healthGranted = grantedScope.includes('googlehealth.') || urlObj.searchParams.get('state') === 'health';
       session.google = {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token || session.google?.refresh_token || null,
         expires_at: Date.now() + ((tokens.expires_in || 3600) * 1000),
-        healthGranted: healthGranted || Boolean(session.google?.healthGranted),
         user: { name: user.name, email: user.email, picture: user.picture }
       };
       saveSessions();
-      res.writeHead(302, { Location: healthGranted ? '/?notice=google_health_connected' : '/?notice=google_connected' });
+      res.writeHead(302, { Location: '/?notice=google_connected' });
       return res.end();
     } catch (err) {
       console.error('Google OAuth callback error:', err);
@@ -392,7 +427,7 @@ async function handleApi(req, res, urlObj) {
 
   // Google Health API v4 Activities + Heart Rate Rollup
   if (pathname === '/api/google-health/activities' && req.method === 'GET') {
-    const token = await ensureValidGoogleToken(session);
+    const token = await ensureValidGoogleHealthToken(session);
     if (!token) return sendJson(res, 401, { error: 'Not authenticated' });
     try {
       const sinceIso = new Date(Date.now() - 30 * 86400000).toISOString();
@@ -748,6 +783,7 @@ async function handleApi(req, res, urlObj) {
 
   if (pathname === '/auth/logout' && req.method === 'POST') {
     session.google = null;
+    session.googleHealth = null;
     session.strava = null;
     session.fitbit = null;
     saveSessions();
