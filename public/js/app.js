@@ -143,6 +143,11 @@
   }
 
   function forceReloginScreen() {
+    if (activeSession) {
+      saveActiveSessionDraft();
+      clearSessionTimers();
+      releaseWakeLock();
+    }
     serverConfig.googleConnected = false;
     serverConfig.googleUser = null;
     modal = null;
@@ -1995,6 +2000,109 @@
     return (ex.equipment || []).some((g) => g === 'gym_machines' || g === 'cables' || g.startsWith('cardio_'));
   }
 
+  const ACTIVE_DRAFT_KEY = 'tycvic_active_session_v1';
+  let wakeLockSentinel = null;
+
+  async function acquireWakeLock() {
+    if (!activeSession || !('wakeLock' in navigator)) return;
+    try {
+      if (!wakeLockSentinel || wakeLockSentinel.released) {
+        wakeLockSentinel = await navigator.wakeLock.request('screen');
+      }
+    } catch {}
+  }
+
+  function releaseWakeLock() {
+    if (wakeLockSentinel) {
+      wakeLockSentinel.release().catch(() => {});
+      wakeLockSentinel = null;
+    }
+  }
+
+  function saveActiveSessionDraft() {
+    if (!activeSession) {
+      try { localStorage.removeItem(ACTIVE_DRAFT_KEY); } catch {}
+      return;
+    }
+    try {
+      const payload = {
+        accountEmail: state?.accountEmail || null,
+        isDemo: STORE.getIsDemo(),
+        savedAt: Date.now(),
+        plan: activeSession.plan,
+        idx: activeSession.idx,
+        viewMode: activeSession.viewMode,
+        startedAt: activeSession.startedAt,
+        hiddenDemoIds: Array.from(activeSession.hiddenDemoIds || []),
+        highlightFeel: Boolean(activeSession.highlightFeel),
+        restLeft: activeSession.restLeft || 0,
+        restEndAt: activeSession.restEndAt || null,
+        workLeft: activeSession.workLeft || 0,
+        workEndAt: activeSession.workEndAt || null,
+        workRunning: Boolean(activeSession.workRunning),
+        finished: Boolean(activeSession.finished),
+        saunaEnabled: Boolean(activeSession.saunaEnabled),
+        saunaType: activeSession.saunaType || 'finnish',
+        saunaCycles: activeSession.saunaCycles || [],
+        saunaTimerSec: activeSession.saunaTimerSec || 0,
+        saunaTimerEndAt: activeSession.saunaTimerEndAt || null
+      };
+      localStorage.setItem(ACTIVE_DRAFT_KEY, JSON.stringify(payload));
+    } catch {}
+  }
+
+  function clearActiveSessionDraft() {
+    try { localStorage.removeItem(ACTIVE_DRAFT_KEY); } catch {}
+  }
+
+  function tryRestoreActiveSession() {
+    try {
+      const raw = localStorage.getItem(ACTIVE_DRAFT_KEY);
+      if (!raw) return false;
+      const d = JSON.parse(raw);
+      if (!d || !d.plan || !Array.isArray(d.plan.items) || !d.plan.items.length) {
+        clearActiveSessionDraft();
+        return false;
+      }
+      if (Date.now() - (d.savedAt || 0) > 8 * 60 * 60 * 1000) {
+        clearActiveSessionDraft();
+        return false;
+      }
+      const curEmail = state?.accountEmail || null;
+      if (Boolean(d.isDemo) !== STORE.getIsDemo()) return false;
+      if (d.accountEmail && curEmail && String(d.accountEmail).toLowerCase() !== String(curEmail).toLowerCase()) return false;
+      activeSession = {
+        plan: d.plan,
+        idx: Math.max(0, Math.min(d.idx || 0, d.plan.items.length - 1)),
+        viewMode: d.viewMode || 'card',
+        startedAt: d.startedAt || new Date().toISOString(),
+        hiddenDemoIds: new Set(Array.isArray(d.hiddenDemoIds) ? d.hiddenDemoIds : []),
+        highlightFeel: Boolean(d.highlightFeel),
+        restLeft: d.restLeft || 0,
+        restEndAt: d.restEndAt || null,
+        restTimer: null,
+        workLeft: d.workLeft || 0,
+        workEndAt: d.workEndAt || null,
+        workTimer: null,
+        workRunning: Boolean(d.workRunning),
+        finished: Boolean(d.finished),
+        saunaEnabled: Boolean(d.saunaEnabled),
+        saunaType: d.saunaType || 'finnish',
+        saunaCycles: Array.isArray(d.saunaCycles) && d.saunaCycles.length ? d.saunaCycles : [{ heatMin: 12, coolMin: 2, coolType: 'shower', restMin: 10 }],
+        saunaTimerSec: d.saunaTimerSec || 0,
+        saunaTimerEndAt: d.saunaTimerEndAt || null,
+        saunaTimer: null
+      };
+      acquireWakeLock();
+      renderWorkoutOverlay();
+      syncActiveTimersFromClock();
+      showToast(lang() === 'en' ? 'Resumed your workout in progress.' : 'Obnovil som tvoj rozcvičený tréning.');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function startWorkoutSession(plan) {
     const cloned = JSON.parse(JSON.stringify(plan));
     cloned.items.forEach((it) => { it.touched = false; it.deferred = false; });
@@ -2006,8 +2114,10 @@
       hiddenDemoIds: new Set(), // Demo is VISIBLE BY DEFAULT!
       highlightFeel: false,
       restLeft: 0,
+      restEndAt: null,
       restTimer: null,
       workLeft: 0,
+      workEndAt: null,
       workTimer: null,
       workRunning: false,
       finished: false,
@@ -2015,26 +2125,42 @@
       saunaType: 'finnish',
       saunaCycles: [{ heatMin: 12, coolMin: 2, coolType: 'shower', restMin: 10 }],
       saunaTimerSec: 0,
+      saunaTimerEndAt: null,
       saunaTimer: null
     };
+    saveActiveSessionDraft();
+    acquireWakeLock();
     const firstEx = cloned.items[0]?.ex;
     if (firstEx) AUDIO.speakExercise(loc(firstEx.name), state.settings.audioMode, lang());
     renderWorkoutOverlay();
+  }
+
+  function stopRestTimer() {
+    if (!activeSession) return;
+    if (activeSession.restTimer) { clearInterval(activeSession.restTimer); activeSession.restTimer = null; }
+    activeSession.restEndAt = null;
+    activeSession.restLeft = 0;
+    updateRestSlotDOM();
+    saveActiveSessionDraft();
   }
 
   function stopWorkTimer() {
     if (!activeSession) return;
     if (activeSession.workTimer) { clearInterval(activeSession.workTimer); activeSession.workTimer = null; }
     activeSession.workRunning = false;
+    activeSession.workEndAt = null;
     activeSession.workLeft = 0;
     updateWorkTimerDOM();
+    saveActiveSessionDraft();
   }
 
   function stopSaunaTimer() {
     if (!activeSession) return;
     if (activeSession.saunaTimer) { clearInterval(activeSession.saunaTimer); activeSession.saunaTimer = null; }
+    activeSession.saunaTimerEndAt = null;
     activeSession.saunaTimerSec = 0;
     updateSaunaTimerDOM();
+    saveActiveSessionDraft();
   }
 
   function updateSaunaTimerDOM() {
@@ -2045,29 +2171,42 @@
     const mm = String(Math.floor(sec / 60)).padStart(2, '0');
     const ss = String(sec % 60).padStart(2, '0');
     if (el) el.textContent = sec > 0 ? `${mm}:${ss}` : `${String((activeSession.saunaCycles[activeSession.saunaCycles.length - 1]?.heatMin || 12)).padStart(2, '0')}:00`;
-    if (btn) btn.textContent = activeSession.saunaTimer ? `■ ${t('saunaTimerStop')}` : `▶ ${t('saunaTimerStart')}`;
+    if (btn) btn.textContent = activeSession.saunaTimerEndAt ? `■ ${t('saunaTimerStop')}` : `▶ ${t('saunaTimerStart')}`;
   }
 
-  function toggleSaunaTimer() {
-    if (!activeSession) return;
-    if (activeSession.saunaTimer) {
-      stopSaunaTimer();
-      return;
-    }
-    const lastCycle = activeSession.saunaCycles[activeSession.saunaCycles.length - 1] || { heatMin: 12 };
-    activeSession.saunaTimerSec = Math.max(60, (Number(lastCycle.heatMin) || 12) * 60);
-    AUDIO.chimeRestEnd(state.settings.audioMode);
-    updateSaunaTimerDOM();
-    activeSession.saunaTimer = setInterval(() => {
-      if (!activeSession) return;
-      activeSession.saunaTimerSec -= 1;
-      if (activeSession.saunaTimerSec <= 0) {
+  function runSaunaTicker() {
+    if (!activeSession || !activeSession.saunaTimerEndAt) return;
+    if (activeSession.saunaTimer) clearInterval(activeSession.saunaTimer);
+    const tick = () => {
+      if (!activeSession || !activeSession.saunaTimerEndAt) return;
+      const left = Math.max(0, Math.ceil((activeSession.saunaTimerEndAt - Date.now()) / 1000));
+      activeSession.saunaTimerSec = left;
+      if (left <= 0) {
         stopSaunaTimer();
         AUDIO.chimeRestStart(state.settings.audioMode);
       } else {
         updateSaunaTimerDOM();
       }
-    }, 1000);
+    };
+    tick();
+    if (activeSession && activeSession.saunaTimerEndAt) {
+      activeSession.saunaTimer = setInterval(tick, 500);
+    }
+  }
+
+  function toggleSaunaTimer() {
+    if (!activeSession) return;
+    if (activeSession.saunaTimerEndAt) {
+      stopSaunaTimer();
+      return;
+    }
+    const lastCycle = activeSession.saunaCycles[activeSession.saunaCycles.length - 1] || { heatMin: 12 };
+    const totalSec = Math.max(60, (Number(lastCycle.heatMin) || 12) * 60);
+    activeSession.saunaTimerSec = totalSec;
+    activeSession.saunaTimerEndAt = Date.now() + totalSec * 1000;
+    saveActiveSessionDraft();
+    AUDIO.chimeRestEnd(state.settings.audioMode);
+    runSaunaTicker();
   }
 
   function clearSessionTimers() {
@@ -2115,68 +2254,119 @@
     const btnEl = document.getElementById('wk-work-btn');
     if (!activeSession) return;
     const cur = activeSession.plan.items[activeSession.idx];
-    const defaultSec = cur?.sets?.[0]?.durationSec || cur?.ex?.durationSec || 45;
+    const activeSet = cur?.sets?.find((st) => !st.done) || cur?.sets?.[0];
+    const defaultSec = activeSet?.durationSec || cur?.ex?.durationSec || 45;
     if (valEl) valEl.textContent = `${activeSession.workLeft > 0 ? activeSession.workLeft : defaultSec} s`;
     if (btnEl) btnEl.textContent = activeSession.workRunning ? `⏸ ${t('timerPause')}` : `▶ ${t('timerStart')}`;
   }
 
-  function startRestTimer(seconds) {
-    if (!activeSession) return;
-    clearInterval(activeSession.restTimer);
-    activeSession.restLeft = seconds;
-    AUDIO.chimeRestStart(state.settings.audioMode);
-    updateRestSlotDOM();
-
-    activeSession.restTimer = setInterval(() => {
-      if (!activeSession) return;
-      activeSession.restLeft -= 1;
-      if (activeSession.restLeft <= 3 && activeSession.restLeft >= 1) AUDIO.chimeTick(state.settings.audioMode);
-      if (activeSession.restLeft <= 0) {
+  function runRestTicker() {
+    if (!activeSession || !activeSession.restEndAt) return;
+    if (activeSession.restTimer) clearInterval(activeSession.restTimer);
+    let lastTickSec = activeSession.restLeft;
+    const tick = () => {
+      if (!activeSession || !activeSession.restEndAt) return;
+      const left = Math.max(0, Math.ceil((activeSession.restEndAt - Date.now()) / 1000));
+      if (left !== lastTickSec && left <= 3 && left >= 1) {
+        AUDIO.chimeTick(state.settings.audioMode);
+      }
+      lastTickSec = left;
+      activeSession.restLeft = left;
+      if (left <= 0) {
         clearInterval(activeSession.restTimer);
         activeSession.restTimer = null;
+        activeSession.restEndAt = null;
         activeSession.restLeft = 0;
         AUDIO.chimeRestEnd(state.settings.audioMode);
         updateRestSlotDOM();
-        // Auto-advance to the next exercise once rest finishes after the final set of the current exercise!
+        saveActiveSessionDraft();
         const cur = activeSession.plan.items[activeSession.idx];
         const allDone = cur && cur.sets.every((st) => st.done);
         if (allDone && activeSession.viewMode === 'card' && !activeSession.finished && !modal) {
-          const nextAct = activeSession.idx < activeSession.plan.items.length - 1 ? 'next' : 'summary';
-          advanceActiveExercise(nextAct);
+          if (cur.phase === 'main' && !cur.feel) {
+            activeSession.highlightFeel = true;
+            saveActiveSessionDraft();
+            renderWorkoutOverlay();
+          } else {
+            const nextAct = activeSession.idx < activeSession.plan.items.length - 1 ? 'next' : 'summary';
+            advanceActiveExercise(nextAct);
+          }
         }
         return;
       }
       updateRestSlotDOM();
-    }, 1000);
+    };
+    tick();
+    if (activeSession && activeSession.restEndAt) {
+      activeSession.restTimer = setInterval(tick, 500);
+    }
+  }
+
+  function startRestTimer(seconds) {
+    if (!activeSession) return;
+    if (activeSession.restTimer) clearInterval(activeSession.restTimer);
+    activeSession.restLeft = seconds;
+    activeSession.restEndAt = Date.now() + seconds * 1000;
+    saveActiveSessionDraft();
+    AUDIO.chimeRestStart(state.settings.audioMode);
+    runRestTicker();
+  }
+
+  function runWorkTicker() {
+    if (!activeSession || !activeSession.workEndAt) return;
+    if (activeSession.workTimer) clearInterval(activeSession.workTimer);
+    let lastTickSec = activeSession.workLeft;
+    const tick = () => {
+      if (!activeSession || !activeSession.workEndAt) return;
+      const left = Math.max(0, Math.ceil((activeSession.workEndAt - Date.now()) / 1000));
+      if (left !== lastTickSec && left <= 3 && left >= 1) {
+        AUDIO.chimeTick(state.settings.audioMode);
+      }
+      lastTickSec = left;
+      activeSession.workLeft = left;
+      if (left <= 0) {
+        clearInterval(activeSession.workTimer);
+        activeSession.workTimer = null;
+        activeSession.workEndAt = null;
+        activeSession.workLeft = 0;
+        activeSession.workRunning = false;
+        AUDIO.chimeRestStart(state.settings.audioMode);
+        saveActiveSessionDraft();
+      }
+      updateWorkTimerDOM();
+    };
+    tick();
+    if (activeSession && activeSession.workEndAt) {
+      activeSession.workTimer = setInterval(tick, 500);
+    }
   }
 
   function toggleWorkTimer(defaultSec) {
     if (!activeSession) return;
     if (activeSession.workRunning) {
+      const left = activeSession.workEndAt ? Math.max(0, Math.ceil((activeSession.workEndAt - Date.now()) / 1000)) : activeSession.workLeft;
       clearInterval(activeSession.workTimer);
       activeSession.workTimer = null;
+      activeSession.workEndAt = null;
+      activeSession.workLeft = left;
       activeSession.workRunning = false;
       updateWorkTimerDOM();
+      saveActiveSessionDraft();
       return;
     }
     if (activeSession.workLeft <= 0) activeSession.workLeft = defaultSec;
     activeSession.workRunning = true;
+    activeSession.workEndAt = Date.now() + activeSession.workLeft * 1000;
+    saveActiveSessionDraft();
     AUDIO.chimeRestEnd(state.settings.audioMode);
-    updateWorkTimerDOM();
+    runWorkTicker();
+  }
 
-    activeSession.workTimer = setInterval(() => {
-      if (!activeSession) return;
-      activeSession.workLeft -= 1;
-      if (activeSession.workLeft <= 3 && activeSession.workLeft >= 1) AUDIO.chimeTick(state.settings.audioMode);
-      if (activeSession.workLeft <= 0) {
-        clearInterval(activeSession.workTimer);
-        activeSession.workTimer = null;
-        activeSession.workLeft = 0;
-        activeSession.workRunning = false;
-        AUDIO.chimeRestStart(state.settings.audioMode);
-      }
-      updateWorkTimerDOM();
-    }, 1000);
+  function syncActiveTimersFromClock() {
+    if (!activeSession) return;
+    if (activeSession.restEndAt) runRestTicker();
+    if (activeSession.workRunning && activeSession.workEndAt) runWorkTicker();
+    if (activeSession.saunaTimerEndAt) runSaunaTicker();
   }
 
   function advanceActiveExercise(targetAction) {
@@ -2185,11 +2375,16 @@
     activeSession.highlightFeel = false;
     if (targetAction === 'summary') {
       clearSessionTimers();
+      activeSession.restEndAt = null;
+      activeSession.restLeft = 0;
+      activeSession.workEndAt = null;
       activeSession.finished = true;
+      saveActiveSessionDraft();
       AUDIO.chimeVictory(state.settings.audioMode);
       renderWorkoutOverlay();
     } else if (activeSession.idx < activeSession.plan.items.length - 1) {
       activeSession.idx += 1;
+      saveActiveSessionDraft();
       const nextEx = activeSession.plan.items[activeSession.idx]?.ex;
       if (nextEx) AUDIO.speakExercise(loc(nextEx.name), state.settings.audioMode, lang());
       renderWorkoutOverlay();
@@ -2206,8 +2401,8 @@
     const items = plan.items;
 
     if (s.finished) {
-      const elapsedMin = Math.max(10, Math.round((Date.now() - new Date(s.startedAt).getTime()) / 60000));
-      const displayMin = elapsedMin < 5 ? plan.estDurationMin : elapsedMin;
+      const elapsedMin = Math.round((Date.now() - new Date(s.startedAt).getTime()) / 60000);
+      const displayMin = elapsedMin >= 5 ? elapsedMin : plan.estDurationMin;
       const doneSets = items.reduce((sum, it) => sum + it.sets.filter((st) => st.done).length, 0);
       const totalAllSets = items.reduce((sum, it) => sum + it.sets.length, 0);
       const totalVol = Math.round(items.reduce((sum, it) => sum + it.sets.reduce((sv, st) => sv + (st.done && st.weight ? Number(st.weight) * Number(st.reps || 1) : 0), 0), 0));
@@ -2375,7 +2570,7 @@
                   <div class="ex-list-item" style="${i === s.idx ? 'border-color:var(--accent);' : ''}">
                     <div class="ex-list-head">
                       <div style="cursor:pointer; flex:1;" data-wk="jump" data-idx="${i}">
-                        <div class="soft" style="font-size:11px; text-transform:uppercase;">${esc(t('phase_' + it.phase))}</div>
+                        <div class="soft" style="font-size:11px; text-transform:uppercase;">${esc(t('phase_' + it.phase))}${it.deferred ? ` · ⏳ ${esc(t('deferredBadge'))}` : ''}</div>
                         <div class="ex-name">${i + 1}. ${esc(loc(it.ex.name))}</div>
                         <div class="ex-meta tabular">${doneCount}/${it.sets.length}</div>
                       </div>
@@ -2591,6 +2786,19 @@
         <div class="btn-row" style="margin-top:14px;">
           <button class="btn btn-primary" style="flex:1;" data-modal-act="start-previewed">${esc(t('btnStartWorkout'))}</button>
           <button class="btn btn-secondary" data-action="close-modal">${esc(t('close'))}</button>
+        </div>
+      `;
+    } else if (modal.type === 'confirm-action') {
+      const { title, message, confirmLabel, cancelLabel, danger } = modal.data;
+      body = `
+        <div class="modal-head">
+          <h2 style="font-size:19px;">${esc(title)}</h2>
+          <button class="icon-circle" data-action="close-modal" aria-label="Close">✕</button>
+        </div>
+        <p class="muted" style="margin-bottom:18px; line-height:1.5;">${esc(message)}</p>
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button class="btn btn-secondary" data-action="close-modal">${esc(cancelLabel || (lang() === 'en' ? 'Keep' : 'Zostať'))}</button>
+          <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-modal-act="exec-confirm">${esc(confirmLabel || (lang() === 'en' ? 'Confirm' : 'Potvrdiť'))}</button>
         </div>
       `;
     } else if (modal.type === 'busy-machine') {
@@ -3193,9 +3401,23 @@
           });
         }
       } else if (act === 'delete-custom-plan') {
-        state.customPlans = (state.customPlans || []).filter((p) => p.id !== actEl.dataset.id);
-        await persist();
-        render();
+        const pid = actEl.dataset.id;
+        modal = {
+          type: 'confirm-action',
+          data: {
+            title: lang() === 'en' ? 'Delete custom plan?' : 'Zmazať vlastnú zostavu?',
+            message: lang() === 'en' ? 'This custom workout plan will be removed.' : 'Táto vlastná zostava sa natrvalo odstráni.',
+            confirmLabel: lang() === 'en' ? 'Delete' : 'Zmazať',
+            cancelLabel: lang() === 'en' ? 'Cancel' : 'Zrušiť',
+            danger: true,
+            onConfirm: async () => {
+              state.customPlans = (state.customPlans || []).filter((p) => p.id !== pid);
+              await persist();
+              render();
+            }
+          }
+        };
+        renderModal();
       } else if (act === 'open-ex-detail') {
         const ex = BRAIN.getExerciseById(actEl.dataset.id);
         if (ex) { modal = { type: 'ex-detail', data: { ex } }; renderModal(); }
@@ -3236,10 +3458,23 @@
         render();
       } else if (act === 'delete-history-item') {
         const id = actEl.dataset.id;
-        state.workouts = (state.workouts || []).filter((w) => w.id !== id);
-        await persist();
-        refreshProposed();
-        render();
+        modal = {
+          type: 'confirm-action',
+          data: {
+            title: lang() === 'en' ? 'Delete workout?' : 'Zmazať tréning z histórie?',
+            message: lang() === 'en' ? 'This workout will be removed from your history and stats.' : 'Tento záznam sa natrvalo odstráni z histórie aj štatistík.',
+            confirmLabel: lang() === 'en' ? 'Delete' : 'Zmazať',
+            cancelLabel: lang() === 'en' ? 'Cancel' : 'Zrušiť',
+            danger: true,
+            onConfirm: async () => {
+              state.workouts = (state.workouts || []).filter((w) => w.id !== id);
+              await persist();
+              refreshProposed();
+              render();
+            }
+          }
+        };
+        renderModal();
       } else if (act === 'sync-google-health') {
         if (syncStatus?.running) return;
         syncStatus = {
@@ -3373,9 +3608,22 @@
         renderModal();
       } else if (act === 'delete-body-measure') {
         const mid = actEl.dataset.id;
-        state.bodyMeasurements = (state.bodyMeasurements || []).filter((m) => m.id !== mid);
-        await persist();
-        render();
+        modal = {
+          type: 'confirm-action',
+          data: {
+            title: lang() === 'en' ? 'Delete measurement?' : 'Zmazať meranie?',
+            message: lang() === 'en' ? 'This body measurement record will be deleted.' : 'Tento záznam merania tela sa natrvalo odstráni.',
+            confirmLabel: lang() === 'en' ? 'Delete' : 'Zmazať',
+            cancelLabel: lang() === 'en' ? 'Cancel' : 'Zrušiť',
+            danger: true,
+            onConfirm: async () => {
+              state.bodyMeasurements = (state.bodyMeasurements || []).filter((m) => m.id !== mid);
+              await persist();
+              render();
+            }
+          }
+        };
+        renderModal();
       } else if (act === 'close-modal') {
         modal = null;
         renderModal();
@@ -3422,19 +3670,32 @@
         const alts = BRAIN.getSwapAlternatives(state, cur.ex, plan.env, plan.items.map((x) => x.id));
         modal = { type: 'swap', data: { currentEx: cur.ex, alts, source: 'preview', idx, prevPlan: plan } };
         renderModal();
+      } else if (a === 'exec-confirm') {
+        const fn = modal?.data?.onConfirm;
+        modal = null;
+        renderModal();
+        if (typeof fn === 'function') await fn();
       } else if (a === 'defer-busy') {
         const idx = Number(mAct.dataset.idx);
         if (activeSession && activeSession.plan.items[idx]) {
           const items = activeSession.plan.items;
+          const firstCooldownIdx = items.findIndex((x) => x.phase === 'cooldown');
+          const mainEnd = firstCooldownIdx >= 0 ? firstCooldownIdx : items.length;
+          if (idx + 1 >= mainEnd) {
+            showToast(lang() === 'en'
+              ? 'This is already the last main exercise — pick a free replacement below.'
+              : 'Toto je už posledný hlavný cvik — vyber si radšej náhradu bez tohto stroja.');
+            return;
+          }
           const [moved] = items.splice(idx, 1);
           moved.deferred = true;
-          // Place 2 exercises later (or at end of main phase) so user returns to it once machine is free
-          let insertAt = Math.min(items.length, idx + 2);
-          while (insertAt < items.length && items[insertAt].phase === 'cooldown') insertAt -= 1;
-          insertAt = Math.max(idx + 1, Math.min(items.length, insertAt));
+          const newMainEnd = mainEnd - 1;
+          const insertAt = Math.min(newMainEnd, idx + 2);
           items.splice(insertAt, 0, moved);
           if (activeSession.idx >= items.length) activeSession.idx = items.length - 1;
           stopWorkTimer();
+          stopRestTimer();
+          saveActiveSessionDraft();
           modal = null;
           const nextEx = items[activeSession.idx]?.ex;
           if (nextEx) AUDIO.speakExercise(loc(nextEx.name), state.settings.audioMode, lang());
@@ -3554,8 +3815,9 @@
         st.durationSec = Math.max(5, Math.round(Number(st.durationSec || 30) + delta));
         const inp = document.querySelector(`[data-wk-set-sec="${si}"]`);
         if (inp) inp.value = st.durationSec;
-        if (si === 0 && !activeSession.workRunning) updateWorkTimerDOM();
+        if (!activeSession.workRunning) updateWorkTimerDOM();
       }
+      saveActiveSessionDraft();
       return;
     }
 
@@ -3565,9 +3827,27 @@
       const a = wk.dataset.wk;
       const cur = activeSession.plan.items[activeSession.idx];
       if (a === 'cancel') {
-        clearSessionTimers();
-        activeSession = null;
-        renderWorkoutOverlay();
+        const anyDone = activeSession.plan.items.some((it) => it.sets.some((st) => st.done));
+        modal = {
+          type: 'confirm-action',
+          data: {
+            title: lang() === 'en' ? 'Cancel workout?' : 'Zrušiť rozcvičený tréning?',
+            message: anyDone
+              ? (lang() === 'en' ? 'Your logged sets in this session will be discarded.' : 'Zatiaľ zapísané série v tomto tréningu sa zahodia.')
+              : (lang() === 'en' ? 'Do you want to exit this workout session?' : 'Chceš naozaj ukončiť tento tréning bez uloženia?'),
+            confirmLabel: lang() === 'en' ? 'Cancel workout' : 'Zrušiť tréning',
+            cancelLabel: lang() === 'en' ? 'Keep training' : 'Pokračovať v tréningu',
+            danger: true,
+            onConfirm: () => {
+              clearSessionTimers();
+              releaseWakeLock();
+              clearActiveSessionDraft();
+              activeSession = null;
+              renderWorkoutOverlay();
+            }
+          }
+        };
+        renderModal();
       } else if (a === 'cycle-audio') {
         const order = ['hybrid', 'sounds', 'mute'];
         state.settings.audioMode = order[(order.indexOf(state.settings.audioMode) + 1) % order.length];
@@ -3576,11 +3856,13 @@
         renderWorkoutOverlay();
       } else if (a === 'toggle-view') {
         activeSession.viewMode = activeSession.viewMode === 'list' ? 'card' : 'list';
+        saveActiveSessionDraft();
         renderWorkoutOverlay();
       } else if (a === 'jump') {
         stopWorkTimer();
         activeSession.idx = Number(wk.dataset.idx);
         activeSession.viewMode = 'card';
+        saveActiveSessionDraft();
         const nextEx = activeSession.plan.items[activeSession.idx]?.ex;
         if (nextEx) AUDIO.speakExercise(loc(nextEx.name), state.settings.audioMode, lang());
         renderWorkoutOverlay();
@@ -3588,6 +3870,7 @@
         const id = wk.dataset.id;
         if (activeSession.hiddenDemoIds.has(id)) activeSession.hiddenDemoIds.delete(id);
         else activeSession.hiddenDemoIds.add(id);
+        saveActiveSessionDraft();
         renderWorkoutOverlay();
       } else if (a === 'open-swap') {
         const idx = Number(wk.dataset.idx);
@@ -3604,6 +3887,7 @@
       } else if (a === 'sauna-add-cycle') {
         const last = activeSession.saunaCycles[activeSession.saunaCycles.length - 1] || { heatMin: 12, coolMin: 2, coolType: 'shower', restMin: 10 };
         activeSession.saunaCycles.push({ ...last });
+        saveActiveSessionDraft();
         renderWorkoutOverlay();
       } else if (a === 'toggle-sauna-timer') {
         toggleSaunaTimer();
@@ -3615,6 +3899,10 @@
         if (st.done && activeSession.workRunning) {
           stopWorkTimer();
         }
+        // Un-checking a set cancels any rest timer started by an accidental tap!
+        if (!st.done && activeSession.restEndAt) {
+          stopRestTimer();
+        }
         const row = wk.closest('.set-card-row');
         if (row) row.classList.toggle('done', st.done);
         wk.classList.toggle('btn-primary', st.done);
@@ -3624,28 +3912,31 @@
         const totalAll = activeSession.plan.items.reduce((sum, it) => sum + it.sets.length, 0);
         const bar = document.querySelector('.progress-strip-fill');
         if (bar && totalAll) bar.style.width = `${Math.round((totalDone / totalAll) * 100)}%`;
+        if (!activeSession.workRunning) updateWorkTimerDOM();
+        saveActiveSessionDraft();
         if (st.done && cur.restSec > 0) startRestTimer(cur.restSec);
       } else if (a === 'toggle-work-timer') {
         toggleWorkTimer(Number(wk.dataset.sec) || 45);
       } else if (a === 'add-rest') {
-        activeSession.restLeft += 15;
+        activeSession.restEndAt = (activeSession.restEndAt || Date.now()) + 15000;
+        activeSession.restLeft = Math.max(0, Math.ceil((activeSession.restEndAt - Date.now()) / 1000));
         updateRestSlotDOM();
+        saveActiveSessionDraft();
       } else if (a === 'skip-rest') {
-        clearInterval(activeSession.restTimer);
-        activeSession.restTimer = null;
-        activeSession.restLeft = 0;
-        updateRestSlotDOM();
+        stopRestTimer();
       } else if (a === 'set-feel') {
         cur.feel = wk.dataset.feel;
         cur.touched = true;
         activeSession.highlightFeel = false;
         document.querySelectorAll('.feel-btn').forEach((b) => b.classList.toggle('active', b.dataset.feel === cur.feel));
         document.querySelector('.feel-highlight')?.classList.remove('feel-highlight');
+        saveActiveSessionDraft();
       } else if (a === 'prev') {
         if (activeSession.idx > 0) {
           stopWorkTimer();
           activeSession.highlightFeel = false;
           activeSession.idx -= 1;
+          saveActiveSessionDraft();
           renderWorkoutOverlay();
         }
       } else if (a === 'try-next' || a === 'try-finish') {
@@ -3661,21 +3952,33 @@
       } else if (a === 'save-finish') {
         const plan = activeSession.plan;
         const elapsedMin = Math.round((Date.now() - new Date(activeSession.startedAt).getTime()) / 60000);
-        const finalDuration = elapsedMin >= 10 ? elapsedMin : plan.estDurationMin;
+        const finalDuration = elapsedMin >= 5 ? elapsedMin : plan.estDurationMin;
+        const anySetDone = plan.items.some((it) => it.sets.some((s) => s.done));
         const loggedExercises = plan.items
-          .filter((it) => it.phase === 'main' || it.sets.some((s) => s.done))
-          .map((it) => ({
-            id: it.id,
-            sets: it.sets.map((s) => ({ weight: Number(s.weight) || 0, reps: Number(s.reps) || 0, durationSec: Number(s.durationSec) || 0 })),
-            feel: it.feel || 'ok'
-          }));
+          .filter((it) => anySetDone ? it.sets.some((s) => s.done) : it.phase === 'main')
+          .map((it) => {
+            const targetSets = anySetDone ? it.sets.filter((s) => s.done) : it.sets;
+            return {
+              id: it.id,
+              phase: it.phase,
+              sets: targetSets.map((s) => ({ weight: Number(s.weight) || 0, reps: Number(s.reps) || 0, durationSec: Number(s.durationSec) || 0 })),
+              feel: it.feel || 'ok'
+            };
+          });
+        const actualMuscles = Array.from(new Set(
+          plan.items
+            .filter((it) => it.phase === 'main' && (!anySetDone || it.sets.some((s) => s.done)))
+            .flatMap((it) => it.ex?.muscles || [])
+        ));
         const saveRes = STORE.smartMergeAppSession(state, {
           id: 'w_' + Date.now(), title: plan.title, env: plan.env, energy: plan.energy,
           startedAt: activeSession.startedAt, durationMin: finalDuration, calories: plan.estCalories,
-          avgHr: null, maxHr: null, source: 'tycvic', muscles: plan.muscles || [], exercises: loggedExercises,
+          avgHr: null, maxHr: null, source: 'tycvic', muscles: actualMuscles.length ? actualMuscles : (plan.muscles || []), exercises: loggedExercises,
           sauna: activeSession.saunaEnabled ? { type: activeSession.saunaType, cycles: activeSession.saunaCycles } : null
         });
         clearSessionTimers();
+        releaseWakeLock();
+        clearActiveSessionDraft();
         await persist();
         activeSession = null;
         planSeed += 1;
@@ -3692,6 +3995,11 @@
   });
 
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal) {
+      modal = null;
+      renderModal();
+      return;
+    }
     if (e.key === 'Enter' && e.target && e.target.id === 'pf-add-gear-input') {
       e.preventDefault();
       syncDraftProfileInputs();
@@ -4063,9 +4371,17 @@
       }, 180000);
     }
 
-    // Re-check session & pull newer Drive changes whenever user returns to an already-open tab on phone/PC
+    // Re-check session, resync timers/Wake Lock & pull newer Drive changes whenever user returns to an already-open tab on phone/PC
     document.addEventListener('visibilitychange', async () => {
-      if (document.visibilityState !== 'visible' || STORE.getIsDemo() || screen === 'welcome') return;
+      if (document.visibilityState === 'hidden') {
+        if (activeSession) saveActiveSessionDraft();
+        return;
+      }
+      if (activeSession) {
+        acquireWakeLock();
+        syncActiveTimersFromClock();
+      }
+      if (STORE.getIsDemo() || screen === 'welcome') return;
       if (!serverConfig.googleConfigured || state?.profile?.localOnly) return;
       try {
         const r = await fetch('./api/config');
@@ -4080,6 +4396,18 @@
           }
         }
       } catch {}
+    });
+
+    window.addEventListener('pagehide', () => {
+      if (activeSession) saveActiveSessionDraft();
+    });
+
+    window.addEventListener('beforeunload', (e) => {
+      if (activeSession && !activeSession.finished) {
+        saveActiveSessionDraft();
+        e.preventDefault();
+        e.returnValue = '';
+      }
     });
 
     const needsGoogleRelogin = Boolean(
@@ -4103,6 +4431,9 @@
       checkStravaSuggestions();
     }
     render();
+    if (screen === 'app') {
+      tryRestoreActiveSession();
+    }
 
     if (needsGoogleRelogin) {
       showToast(lang() === 'en' ? 'Please sign in with Google again to sync your data.' : 'Prihlásenie cez Google vypršalo — prihlás sa prosím znova.');
