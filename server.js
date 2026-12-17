@@ -514,37 +514,6 @@ async function handleApi(req, res, urlObj) {
           }
         }
 
-        // Fetch 60s HR rollup curve for the 5 most recent workouts
-        let hrSamples = null;
-        let maxHr = null;
-        let minHr = null;
-        if (i < 5 && startTime && endTime && endTime !== startTime) {
-          try {
-            const hrRes = await fetch('https://health.googleapis.com/v4/users/me/dataTypes/heart-rate/dataPoints:rollUp', {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ windowSize: '60s', interval: { startTime, endTime } })
-            });
-            if (hrRes.ok) {
-              const hrJson = await hrRes.json();
-              const buckets = Array.isArray(hrJson.rollupDataPoints) ? hrJson.rollupDataPoints : [];
-              const vals = buckets
-                .map((b) => Number(b.heartRate?.beatsPerMinuteAvg || b.heartRate?.beatsPerMinute || 0))
-                .filter((n) => n > 30);
-              const maxVals = buckets
-                .map((b) => Number(b.heartRate?.beatsPerMinuteMax || b.heartRate?.beatsPerMinuteAvg || 0))
-                .filter((n) => n > 30);
-              if (vals.length >= 3) {
-                const step = Math.max(1, Math.floor(vals.length / 60));
-                hrSamples = [];
-                for (let k = 0; k < vals.length; k += step) hrSamples.push(Math.round(vals[k]));
-                minHr = Math.round(Math.min(...vals));
-                maxHr = Math.round(Math.max(...(maxVals.length ? maxVals : vals)));
-              }
-            }
-          } catch {}
-        }
-
         mapped.push({
           externalId: `ghealth_${dp.name || startTime}`,
           source: 'google_health',
@@ -552,12 +521,13 @@ async function handleApi(req, res, urlObj) {
           title,
           sportType: title,
           startedAt: startTime,
+          _endTime: endTime,
           durationMin: durMin,
           calories: Math.round(Number(ms.caloriesKcal) || durMin * 6.2),
           avgHr,
-          maxHr,
-          minHr,
-          hrSamples,
+          maxHr: null,
+          minHr: null,
+          hrSamples: null,
           hrZones,
           distanceKm: distKm,
           elevationGain: elevM,
@@ -567,6 +537,73 @@ async function handleApi(req, res, urlObj) {
           zoneMinutes
         });
       }
+
+      // Fetch HR rollup curves for up to 25 most recent workouts (in parallel batches of 5)
+      let loggedRollupError = false;
+      const hrLimit = Math.min(mapped.length, 25);
+      const fetchHrCurve = async (item) => {
+        if (!item.startedAt || !item._endTime || item._endTime === item.startedAt) return;
+        try {
+          const windowSize = item.durationMin > 120 ? '120s' : '60s';
+          const hrRes = await fetch('https://health.googleapis.com/v4/users/me/dataTypes/heart-rate/dataPoints:rollUp', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              range: { startTime: item.startedAt, endTime: item._endTime },
+              windowSize,
+              pageSize: 250
+            })
+          });
+          if (!hrRes.ok) {
+            if (!loggedRollupError) {
+              loggedRollupError = true;
+              const errTxt = await hrRes.text().catch(() => '');
+              console.error('Google Health HR rollUp error:', hrRes.status, errTxt.slice(0, 300));
+            }
+            return;
+          }
+          const hrJson = await hrRes.json();
+          const buckets = Array.isArray(hrJson.rollupDataPoints) ? hrJson.rollupDataPoints.slice() : [];
+          // Google Health returns rollupDataPoints newest-first; sort chronologically ascending
+          buckets.sort((a, b) => new Date(a.startTime || a.interval?.startTime || 0) - new Date(b.startTime || b.interval?.startTime || 0));
+          const getHrObj = (b) => b.heartRate || b.heartRateRollupValue || b.value?.heartRate || b.value || {};
+          const vals = buckets
+            .map((b) => {
+              const h = getHrObj(b);
+              return Number(h.beatsPerMinuteAvg || h.beatsPerMinute || 0);
+            })
+            .filter((n) => n > 30);
+          const maxVals = buckets
+            .map((b) => {
+              const h = getHrObj(b);
+              return Number(h.beatsPerMinuteMax || h.beatsPerMinuteAvg || h.beatsPerMinute || 0);
+            })
+            .filter((n) => n > 30);
+          const minVals = buckets
+            .map((b) => {
+              const h = getHrObj(b);
+              return Number(h.beatsPerMinuteMin || h.beatsPerMinuteAvg || h.beatsPerMinute || 0);
+            })
+            .filter((n) => n > 30);
+          if (vals.length >= 3) {
+            const step = Math.max(1, Math.floor(vals.length / 60));
+            item.hrSamples = [];
+            for (let k = 0; k < vals.length; k += step) item.hrSamples.push(Math.round(vals[k]));
+            item.minHr = Math.round(Math.min(...(minVals.length ? minVals : vals)));
+            item.maxHr = Math.round(Math.max(...(maxVals.length ? maxVals : vals)));
+            if (!item.avgHr) item.avgHr = Math.round(vals.reduce((s, n) => s + n, 0) / vals.length);
+          }
+        } catch (e) {
+          if (!loggedRollupError) {
+            loggedRollupError = true;
+            console.error('Google Health HR rollUp exception:', e.message);
+          }
+        }
+      };
+      for (let i = 0; i < hrLimit; i += 5) {
+        await Promise.all(mapped.slice(i, Math.min(i + 5, hrLimit)).map(fetchHrCurve));
+      }
+      mapped.forEach((item) => { delete item._endTime; });
       return sendJson(res, 200, { activities: mapped });
     } catch (err) {
       console.error('Google Health sync exception:', err);

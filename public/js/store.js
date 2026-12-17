@@ -412,6 +412,31 @@ window.TYCVIC_STORE = (() => {
     return out;
   }
 
+  function findOverlappingWorkout(workouts, startedAt, durationMin, predicate) {
+    const aStart = new Date(startedAt).getTime();
+    if (Number.isNaN(aStart)) return null;
+    const aEnd = aStart + Math.max(15, Number(durationMin) || 30) * 60000;
+    const GRACE_MS = 35 * 60 * 1000;
+    let best = null;
+    let bestScore = -Infinity;
+    for (const w of (workouts || [])) {
+      if (predicate && !predicate(w)) continue;
+      const bStart = new Date(w.startedAt).getTime();
+      if (Number.isNaN(bStart)) continue;
+      const bEnd = bStart + Math.max(15, Number(w.durationMin) || 30) * 60000;
+      const overlapMs = Math.min(aEnd, bEnd) - Math.max(aStart, bStart);
+      const startDiff = Math.abs(aStart - bStart);
+      if (overlapMs > 0 || startDiff <= GRACE_MS) {
+        const score = overlapMs > 0 ? (overlapMs + 1e9 - startDiff) : (GRACE_MS - startDiff);
+        if (score > bestScore) {
+          bestScore = score;
+          best = w;
+        }
+      }
+    }
+    return best;
+  }
+
   function smartMergeWatchSession(state, watchItem) {
     const targetTime = new Date(watchItem.startedAt).getTime();
     if (Number.isNaN(targetTime)) return { merged: false, added: false, updated: false };
@@ -422,7 +447,7 @@ window.TYCVIC_STORE = (() => {
       if (existing) {
         let changed = false;
         const incomingTitle = typeof watchItem.title === 'object' ? watchItem.title : { sk: watchItem.title, en: watchItem.title };
-        if (!existing.customRenamed && incomingTitle.sk && (typeof existing.title === 'object' ? existing.title.sk : existing.title) !== incomingTitle.sk) {
+        if (existing.source !== 'merged' && !existing.customRenamed && incomingTitle.sk && (typeof existing.title === 'object' ? existing.title.sk : existing.title) !== incomingTitle.sk) {
           existing.title = incomingTitle;
           changed = true;
         }
@@ -449,18 +474,19 @@ window.TYCVIC_STORE = (() => {
           existing.hrZones = hrZones;
           changed = true;
         }
-        if (watchItem.sportType && !existing.customRenamed && watchItem.sportType !== existing.sportType) {
+        if (watchItem.sportType && existing.source !== 'merged' && !existing.customRenamed && watchItem.sportType !== existing.sportType) {
           existing.sportType = watchItem.sportType;
           changed = true;
         }
         return { merged: false, added: false, updated: changed, duplicate: !changed, workout: existing };
       }
     }
-    const TWO_HALF_HOURS = 2.5 * 60 * 60 * 1000;
-    const match = state.workouts.find((w) => {
-      const wt = new Date(w.startedAt).getTime();
-      return Math.abs(wt - targetTime) <= TWO_HALF_HOURS && w.source !== 'watch';
-    });
+    const match = findOverlappingWorkout(
+      state.workouts,
+      watchItem.startedAt,
+      watchItem.durationMin,
+      (w) => (w.source === 'tycvic' || !w.source) && !w.externalId
+    );
 
     if (match) {
       match.calories = watchItem.calories || match.calories;
@@ -516,6 +542,30 @@ window.TYCVIC_STORE = (() => {
     state.workouts.push(newEntry);
     state.workouts.sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
     return { merged: false, added: true, workout: newEntry };
+  }
+
+  function smartMergeAppSession(state, appWorkout) {
+    const match = findOverlappingWorkout(
+      state.workouts,
+      appWorkout.startedAt,
+      appWorkout.durationMin,
+      (w) => w.source === 'watch'
+    );
+    if (match) {
+      if (!match.customRenamed && appWorkout.title) match.title = appWorkout.title;
+      if (appWorkout.env && appWorkout.env !== 'other') match.env = appWorkout.env;
+      if (appWorkout.energy) match.energy = appWorkout.energy;
+      if (Array.isArray(appWorkout.exercises) && appWorkout.exercises.length) match.exercises = appWorkout.exercises;
+      if (Array.isArray(appWorkout.muscles) && appWorkout.muscles.length) match.muscles = appWorkout.muscles;
+      if (appWorkout.sauna) match.sauna = appWorkout.sauna;
+      if (!match.calories && appWorkout.calories) match.calories = appWorkout.calories;
+      if ((!match.durationMin || match.durationMin <= 5) && appWorkout.durationMin) match.durationMin = appWorkout.durationMin;
+      match.source = 'merged';
+      return { merged: true, added: false, workout: match };
+    }
+    state.workouts.unshift(appWorkout);
+    state.workouts.sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
+    return { merged: false, added: true, workout: appWorkout };
   }
 
   function parseWatchFile(filename, text) {
@@ -717,6 +767,6 @@ window.TYCVIC_STORE = (() => {
 
   return {
     DEFAULT_PROFILE, DEFAULT_SETTINGS, createEmptyState, load, save, enterDemo, exitDemo, logoutLocal, getIsDemo,
-    mergeWithDefaults, smartMergeWatchSession, parseWatchFile, computeHrZones
+    mergeWithDefaults, findOverlappingWorkout, smartMergeWatchSession, smartMergeAppSession, parseWatchFile, computeHrZones
   };
 })();

@@ -1131,13 +1131,14 @@
       item.avgHr ? `❤ ${item.avgHr} bpm` : '',
       item.distanceKm ? `${item.distanceKm} km` : ''
     ].filter(Boolean).join(' · ');
+    const srcLabel = item.watchSource || (item.source === 'google_health' ? 'Google Health' : (item.source === 'fitbit' ? 'Fitbit' : 'Strava'));
     return `
       <div class="watch-suggest-banner">
         <div>
           <div style="font-weight:700; font-size:13.5px;">
             ⌚ ${isPair
-              ? (lang() === 'en' ? 'Matching watch workout found (Strava)' : 'Našla sa zhodná aktivita z hodiniek (Strava)')
-              : (lang() === 'en' ? 'New watch activity detected (Strava)' : 'Nová aktivita z hodiniek (Strava)')}
+              ? (lang() === 'en' ? `Matching watch workout found (${esc(srcLabel)})` : `Našla sa zhodná aktivita z hodiniek (${esc(srcLabel)})`)
+              : (lang() === 'en' ? `New watch activity detected (${esc(srcLabel)})` : `Nová aktivita z hodiniek (${esc(srcLabel)})`)}
           </div>
           <div class="small muted tabular" style="margin-top:2px;">
             <strong>${esc(item.title)}</strong> · ${esc(meta)}
@@ -1197,8 +1198,12 @@
         if ((state.workouts || []).some((w) => w.externalId === a.externalId)) return false;
         return true;
       }).map((a) => {
-        const ts = new Date(a.startedAt).getTime();
-        const match = (state.workouts || []).find((w) => Math.abs(new Date(w.startedAt).getTime() - ts) <= TWO_HALF_HOURS && w.source !== 'watch');
+        const match = STORE.findOverlappingWorkout(
+          state.workouts,
+          a.startedAt,
+          a.durationMin,
+          (w) => (w.source === 'tycvic' || !w.source) && !w.externalId
+        );
         return { ...a, _matchedWorkout: match ? match.id : null };
       });
       pendingWatchSuggestions = fresh;
@@ -3664,7 +3669,7 @@
             sets: it.sets.map((s) => ({ weight: Number(s.weight) || 0, reps: Number(s.reps) || 0, durationSec: Number(s.durationSec) || 0 })),
             feel: it.feel || 'ok'
           }));
-        state.workouts.unshift({
+        const saveRes = STORE.smartMergeAppSession(state, {
           id: 'w_' + Date.now(), title: plan.title, env: plan.env, energy: plan.energy,
           startedAt: activeSession.startedAt, durationMin: finalDuration, calories: plan.estCalories,
           avgHr: null, maxHr: null, source: 'tycvic', muscles: plan.muscles || [], exercises: loggedExercises,
@@ -3675,7 +3680,7 @@
         activeSession = null;
         planSeed += 1;
         refreshProposed();
-        showToast(t('toastWorkoutSaved'));
+        showToast(saveRes.merged ? t('toastMerged') : t('toastWorkoutSaved'));
         render();
         if (serverConfig.googleHealthConnected || serverConfig.stravaConnected || serverConfig.fitbitConnected) {
           checkStravaSuggestions();
